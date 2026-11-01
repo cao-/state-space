@@ -15,9 +15,9 @@
   (let [graph {:root [:leaf] :leaf []}
         search-events (for [algorithm [ss/dfs ss/simple-paths ss/bfs
                                        ss/postorder ss/best-first]]
-                        (vec (algorithm graph [:root] {:emit :events})))
+                        (vec (algorithm graph [:root] {:events? true})))
         progress-events (vec (ss/propagate graph {:root 1}
-                                           {:bottom 0 :join + :emit :events}))
+                                           {:bottom 0 :join + :events? true}))
         assert-envelope
         (fn [event]
           (is (map? event))
@@ -59,7 +59,7 @@
   (let [graph {:a [:b :c] :b [:d]}
         phases (fn [algorithm]
                  (event-phases
-                       (algorithm graph [:a] {:emit :events})))]
+                       (algorithm graph [:a] {:events? true})))]
     (is (= [[:a :enter] [:b :enter] [:c :enter] [:a :expand]
             [:d :enter] [:b :expand] [:c :expand] [:d :expand]]
            (phases ss/bfs)))
@@ -78,7 +78,7 @@
           record (fn [kind visit]
                    (is (not (contains? visit :phase)))
                    (swap! calls conj kind))
-          options {:emit :events
+          options {:events? true
                    :project (fn [visit] (record :project visit) (:state visit))
                    :expand? (fn [visit] (record :expand visit) true)
                    :visit-key (fn [visit] (record :key visit) (:state visit))
@@ -110,7 +110,7 @@
                    {:visit-key (juxt :state :depth)
                     :extensions [ss/depth-extension]}]]
     (let [graph {:root [:shared :a] :a [:shared]}
-          events (ss/bfs graph [:root] (assoc options :emit :events))]
+          events (ss/bfs graph [:root] (assoc options :events? true))]
       (is (= (vec (ss/bfs graph [:root] options))
              (mapv #(dissoc % :phase)
                    (filter #(= :enter (:phase %)) (visit-snapshots events)))))
@@ -124,7 +124,7 @@
                         :right [:goal]
                         :goal []}
                        [:root]
-                       {:emit :events})
+                       {:events? true})
         summary (mapv (fn [event]
                         (if (= :candidate (:event event))
                           [:candidate (get-in event [:visit :state])
@@ -156,7 +156,7 @@
                   (fn [state] (swap! expanded conj state)
                     (when (= state :root) [:child :later]))
                   [:root]
-                  {:emit :events
+                  {:events? true
                    :decode-edge (fn [state] (swap! decoded conj state) {:state state})})]
       (is (= :candidate (:event (first events))))
       (is (empty? @expanded))
@@ -187,7 +187,7 @@
           initialized (atom [])
           events (ss/bfs
                   (fn [state] (swap! expanded conj state) []) (range)
-                  {:emit :events
+                  {:events? true
                    :extensions [{:start (fn [{:keys [state]}]
                                           (swap! initialized conj state) {})}]})]
       (is (= (mapv #(vector % :enter) (range 10))
@@ -201,7 +201,7 @@
                   (fn [state] (swap! expanded conj state)
                     (when (= state :root) (range)))
                   [:root]
-                  {:emit :events
+                  {:events? true
                    :decode-edge (fn [state]
                                   (swap! decoded conj state) {:state state})})]
       (is (= (into [[:root :enter]] (map #(vector % :enter) (range 9)))
@@ -213,7 +213,7 @@
   (let [graph {:root [[:target 10] [:via 1] [:other 1]]
                :via [[:target 2]]}
         events (ss/best-first graph [:root]
-                              {:emit :events
+                              {:events? true
                                :extensions [ss/path-extension]
                                :decode-edge (fn [[state weight]]
                                               {:state state :weight weight})})]
@@ -224,21 +224,21 @@
            (mapv (juxt :state :phase :distance) (visit-snapshots events))))
     (is (= [:root :via :target] (:path (last (visit-snapshots events))))))
   (testing "custom priorities can decrease; expansion does not mean globally sorted"
-    (let [options {:priority :state :emit :events}
+    (let [options {:priority :state :events? true}
           events (ss/best-first {5 [1]} [5] options)]
       (is (= [[5 :enter] [5 :expand] [1 :enter] [1 :expand]]
              (event-phases events))))))
 
 (deftest frontier-events-handle-pruning-empty-input-and-expansion-errors
   (doseq [algorithm [ss/bfs ss/best-first]]
-    (is (empty? (algorithm {} [] {:emit :events})))
+    (is (empty? (algorithm {} [] {:events? true})))
     (let [events (algorithm
                   (fn [_] (throw (Exception. "Pruned space must not be called")))
-                  [:root] {:emit :events :expand? (constantly false)})]
+                  [:root] {:events? true :expand? (constantly false)})]
       (is (= [[:root :enter] [:root :expand]]
              (event-phases events))))
     (let [error (ex-info "Expansion failed" {})
-          events (algorithm (fn [_] (throw error)) [:root] {:emit :events})]
+          events (algorithm (fn [_] (throw error)) [:root] {:events? true})]
       (is (= :candidate (:event (first events))))
       (is (identical? error (try (nth events 2)
                                 (catch clojure.lang.ExceptionInfo actual actual)))))))
@@ -246,7 +246,7 @@
 (deftest frontier-events-are-stack-safe-on-deep-chains
   (doseq [algorithm [ss/bfs ss/best-first]]
     (let [events (algorithm (fn [n] (when (< n 20000) [(inc n)])) [0]
-                            {:emit :events})]
+                            {:events? true})]
       (is (= 60003 (count events)))
       (is (= [20000 :expand]
              ((juxt :state :phase) (last (visit-snapshots events))))))))
@@ -259,7 +259,7 @@
                                             :when (bit-test mask (+ (* 3 from) to))]
                                         to))]))
           options {:extensions [ss/path-extension]}
-          events (vec (algorithm graph [0 1 2 0] (assoc options :emit :events)))
+          events (vec (algorithm graph [0 1 2 0] (assoc options :events? true)))
           entries (filter #(= :enter (:phase %)) (visit-snapshots events))
           expansions (filter #(= :expand (:phase %)) (visit-snapshots events))]
       (is (= (vec (algorithm graph [0 1 2 0] options))
@@ -273,7 +273,7 @@
   (let [calls (atom [])
         events (ss/best-first
                 {} [:b :a :b :c]
-                {:emit :events
+                {:events? true
                  :priority (fn [visit]
                              (is (not (contains? visit :phase)))
                              (swap! calls conj (:state visit)) 0)})]
@@ -285,11 +285,11 @@
 
 (deftest candidate-events-report-start-edge-and-rejection-decisions
   (let [dfs-events (vec (ss/dfs {:root [:leaf :leaf]} [:root :root]
-                                {:emit :events}))
+                                {:events? true}))
         bfs-events (vec (ss/bfs {:root [:leaf :leaf]} [:root]
-                                {:emit :events}))
+                                {:events? true}))
         path-events (vec (ss/simple-paths {:root [:root]} [:root]
-                                          {:emit :events}))
+                                          {:events? true}))
         discarded (filter #(= :discarded (:disposition %))
                           (filter #(= :candidate (:event %)) dfs-events))
         skipped (filter #(and (= :visit (:event %)) (= :skip (:phase %)))
@@ -308,7 +308,7 @@
                  {:root [[:target 10] [:via 1] [:other 1]]
                   :via [[:target 2] [:root 1]]}
                  [:root]
-                 {:emit :events
+                 {:events? true
                   :extensions [ss/path-extension]
                   :decode-edge (fn [[state weight]]
                                  {:state state :weight weight})}))
@@ -330,15 +330,15 @@
         initial {:root #{:old}}
         options {:bottom #{} :join set/union}
         progress (vec (ss/propagate space initial options))
-        events (vec (ss/propagate space initial (assoc options :emit :events)))]
+        events (vec (ss/propagate space initial (assoc options :events? true)))]
     (is (= progress (mapv :record events)))
     (is (every? #(= :progress (:event %)) events))))
 
 (deftest postorder-event-output-matches-the-shared-dfs-trace
   (let [graph {:root [:left :right] :left [:shared] :right [:shared]}
         starts [:root :root]
-        dfs-events (vec (ss/dfs graph starts {:emit :events}))
-        postorder-events (vec (ss/postorder graph starts {:emit :events}))]
+        dfs-events (vec (ss/dfs graph starts {:events? true}))
+        postorder-events (vec (ss/postorder graph starts {:events? true}))]
     (is (= dfs-events postorder-events))
     (is (= (vec (ss/postorder graph starts))
            (mapv #(dissoc % :phase)
@@ -384,9 +384,9 @@
 
 (deftest fold-descent-is-lazy-and-suppressed-after-cutoff
   (let [calls (atom [])
-        events (ss/dfs
+        events (ss/postorder
                 {:root [:a :unused]} [:root]
-                {:emit :events
+                {:events? true
                  :fold {:init (constantly 0)
                         :descend (fn [n transition _]
                                    (swap! calls conj [:descend n (:state transition)]) {})
@@ -420,8 +420,8 @@
     (is (= [[3 0] [2 1] [1 2] [0 3]]
            (mapv (juxt :state :value) visits))))
   (let [error (ex-info "Descent failed" {})
-        events (ss/dfs {:root [:child]} [:root]
-                       {:emit :events
+        events (ss/postorder {:root [:child]} [:root]
+                       {:events? true
                         :fold {:init (constantly 0) :step (fn [n _] n)
                                :descend (fn [_ _ _] (throw error))}})]
     (is (= :candidate (:event (first events))))
@@ -495,7 +495,7 @@
         (doseq [[alpha beta] [[##-Inf ##Inf] [-3 3] [0 1] [-10 -5] [5 10]]]
           (let [options (alpha-beta-options scores alpha beta)
                 result (:value (last (ss/postorder graph [0] options)))
-                events (ss/dfs graph [0] (assoc options :emit :events))]
+                events (ss/postorder graph [0] (assoc options :events? true))]
             (is (= (reference-alpha-beta graph scores 0 0 alpha beta) result)
                 (str "DAG " case-number ", window " [alpha beta]))
             (is (= result (:value (last (visit-snapshots events)))))

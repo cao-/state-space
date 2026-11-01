@@ -1,11 +1,7 @@
 (ns state-space.core
-  (:require [state-space.internal.frontier :as frontier]))
-
-(defn- initialize-visit [start-callbacks visit]
-  (reduce (fn [visit start]
-            (reduce-kv assoc visit (start visit)))
-          visit
-          start-callbacks))
+  (:require [state-space.internal.depth-first :as depth-first-engine]
+            [state-space.internal.frontier :as frontier]
+            [state-space.internal.traversal :as traversal]))
 
 (defn- extend-visit [next-callbacks parent transition visit]
   (reduce (fn [visit next]
@@ -57,13 +53,6 @@
           (fn [extensions]
             (into (vec required) (remove (set required)) extensions))))
 
-(defn- successors-of
-  "Raw successors of a visit; a nil result from the space is a leaf, and so
-  is any visit that :expand? rejects."
-  [space {:keys [project expand?]} visit]
-  (when (expand? visit)
-    (space (project visit))))
-
 (defn- default-decode-edge [successor]
   {:state successor})
 
@@ -81,25 +70,55 @@
                             (extend-visit next-callbacks parent transition
                                           {:state (:state transition)})))))
 
-(defn- search-output
-  ([algorithm options allowed]
-   (search-output algorithm options :enter allowed))
-  ([algorithm options default allowed]
-   (let [output (get options :emit default)]
-     (when-not (some #{output} allowed)
-       (throw (ex-info (str algorithm " supports :emit " (pr-str allowed) ".")
-                       {:algorithm algorithm :option :emit :value output
-                        :allowed allowed})))
-     output)))
+(defn- event-output? [algorithm options]
+  (when (contains? options :emit)
+    (throw (ex-info (str (name algorithm)
+                         " no longer supports :emit; use :events? true.")
+                    {:algorithm algorithm :option :emit :replacement :events?})))
+  (when (and (contains? options :events?)
+             (not (instance? Boolean (:events? options))))
+    (throw (ex-info (str (name algorithm) " requires :events? to be a boolean.")
+                    {:algorithm algorithm :option :events? :value (:events? options)})))
+  (true? (:events? options)))
 
-(defn- check-fold [algorithm options output]
-  (when (:fold options)
+(defn- depth-first-output [algorithm options]
+  (let [events? (event-output? algorithm options)
+        visit-order (get options :visit-order :preorder)]
+    (when-not (#{:preorder :postorder} visit-order)
+      (throw (ex-info (str (name algorithm)
+                           " :visit-order must be :preorder or :postorder.")
+                      {:algorithm algorithm :option :visit-order
+                       :value visit-order
+                       :allowed [:preorder :postorder]})))
+    (cond events? :events
+          (= visit-order :postorder) :exit
+          :else :enter)))
+
+(defn- reject-fold [algorithm options]
+  (when (some? (:fold options))
+    (throw (ex-info (str (name algorithm) " does not support :fold; use postorder.")
+                    {:algorithm algorithm :option :fold :value (:fold options)}))))
+
+(defn- check-fold [options]
+  (when-some [fold (:fold options)]
     (when (nil? (get options :visit-key :state))
       (throw (ex-info "Memoized folds require a non-nil :visit-key."
-                      {:algorithm algorithm :option :visit-key})))
-    (when (= output :enter)
-      (throw (ex-info "A fold requires :emit :exit or :emit :events."
-                      {:algorithm algorithm :option :emit :value output})))))
+                      {:algorithm :postorder :option :visit-key})))
+    (when-not (map? fold)
+      (throw (ex-info "A fold must be a map."
+                      {:algorithm :postorder :option :fold :value fold})))
+    (doseq [callback [:init :step]]
+      (when-not (ifn? (get fold callback))
+        (throw (ex-info (str "A fold requires a function at " (pr-str callback) ".")
+                        {:algorithm :postorder :option :fold
+                         :callback callback :value (get fold callback)}))))
+    (doseq [callback [:finish :descend]
+            :when (contains? fold callback)]
+      (when-not (ifn? (get fold callback))
+        (throw (ex-info (str "A fold callback must be a function at "
+                             (pr-str callback) ".")
+                        {:algorithm :postorder :option :fold
+                         :callback callback :value (get fold callback)}))))))
 
 (defn- check-present-option [algorithm options option]
   (when-not (contains? options option)
@@ -129,26 +148,12 @@
          (keep-lazy f (rest items))
          (cons item (keep-lazy f (rest items))))))))
 
-(defn- visit-event [phase visit]
-  {:event :visit :phase phase :visit visit})
-
-(defn- candidate-event [origin visit decision]
-  (merge {:event :candidate
-          :origin origin
-          :visit visit}
-         decision))
-
-(defn- edge-candidate-event [from transition visit decision]
-  (assoc (candidate-event :edge visit decision)
-         :from from
-         :transition transition))
-
 (defn- breadth-first-start-items [starts]
   (lazy-seq
    (when-let [starts (seq starts)]
      (let [visit (first starts)]
        (cons [:candidate-event
-              (candidate-event :start visit {:disposition :scheduled})]
+              (traversal/candidate-event :start visit {:disposition :scheduled})]
              (cons [:candidate visit]
                    (lazy-seq
                     (breadth-first-start-items (rest starts)))))))))
@@ -160,15 +165,15 @@
      (let [transition (decode-edge (first successors))
            candidate (prepare-visit visit transition)]
        (cons [:candidate-event
-              (edge-candidate-event visit transition candidate
-                                    {:disposition :scheduled})]
+              (traversal/edge-candidate-event visit transition candidate
+                                              {:disposition :scheduled})]
              (cons [:candidate candidate]
                    (lazy-seq
                     (breadth-first-successor-items
                      (rest successors) visit opts))))))))
 
 (defn- start-visits [{:keys [start-callbacks]} starts]
-  (map-lazy #(initialize-visit start-callbacks {:state %}) starts))
+  (map-lazy #(traversal/initialize-visit start-callbacks {:state %}) starts))
 
 (defn- explore
   "Preorder traversal over lazy frontier chunks; stack or queue defines order."
@@ -189,7 +194,7 @@
                            (fn [successor]
                              (let [candidate (prepare-visit visit (decode-edge successor))]
                                (if refine (refine visit candidate) candidate)))
-                           (successors-of space opts visit)))]
+                           (traversal/successors-of space opts visit)))]
                      (explore space opts refine
                               next-visited (push-chunk frontier children)
                               pop-item push-chunk))))))))))
@@ -208,7 +213,7 @@
                  (breadth-first-events space opts visited frontier))
 
            (= kind :expand)
-           (cons (visit-event :expand value)
+           (cons (traversal/visit-event :expand value)
                  (breadth-first-events space opts visited frontier))
 
            :else
@@ -216,159 +221,28 @@
                  key (when visit-key (visit-key visit))
                  duplicate? (and visit-key (contains? visited key))]
              (if duplicate?
-               (cons (assoc (visit-event :skip visit)
+               (cons (assoc (traversal/visit-event :skip visit)
                             :reason :already-visited)
                      (breadth-first-events space opts visited frontier))
-               (cons (visit-event :enter visit)
+               (cons (traversal/visit-event :enter visit)
                      (let [children
                            (lazy-seq
                             (concat
                              (breadth-first-successor-items
-                              (successors-of space opts visit) visit opts)
+                              (traversal/successors-of space opts visit) visit opts)
                              [[:expand visit]]))]
                        (breadth-first-events
                         space opts
                         (when visit-key (conj visited key))
                         (frontier/queue-push frontier children))))))))))))
 
-(defn- depth-first-complete
-  "DFS return tracking for exit/event output and optional bottom-up evaluation.
-  Route visits stay phase-free; only emitted event snapshots carry :phase.
-
-  The active visit is held in loop locals; suspended ancestors are stacked in
-  frames as [visit key accumulator remaining-successors transition-to-child].
-  Unconsumed starting states are kept apart and entered once frames are empty."
-  [space starts {:keys [decode-edge prepare-visit visit-key] :as opts}
-   refine output fold]
-  (let [{:keys [init step descend] complete :finish
-         :or {complete identity}} fold
-        events? (= output :events)]
-    (letfn [(remember [known key visit]
-              (cond fold (assoc known key visit)
-                    visit-key (conj known key)
-                    :else known))
-            (fold-child [accumulator child transition]
-              (step accumulator
-                    (-> child
-                        (assoc :via transition)
-                        (assoc :back-edge (not (contains? child :value))))))
-            (open [known visit key frames starts]
-              (walk known visit key
-                    (when fold (init visit))
-                    (lazy-seq (successors-of space opts visit))
-                    frames starts))
-            (enter [known visit key frames starts]
-              (let [known (remember known key visit)]
-                (if events?
-                  (cons (visit-event :enter visit)
-                        (lazy-seq (open known visit key frames starts)))
-                  (open known visit key frames starts))))
-            (next-start [known starts]
-              (loop [starts starts]
-                (when-let [starts (seq starts)]
-                  (let [visit (initialize-visit (:start-callbacks opts)
-                                                {:state (first starts)})
-                        key (when visit-key (visit-key visit))
-                        duplicate? (and visit-key (contains? known key))]
-                    (if events?
-                      (cons (candidate-event
-                             :start visit
-                             (cond-> {:disposition (if duplicate?
-                                                     :discarded
-                                                     :scheduled)}
-                               duplicate? (assoc :reason :already-visited)))
-                            (lazy-seq
-                             (if duplicate?
-                               (next-start known (rest starts))
-                               (enter known visit key () (rest starts)))))
-                      (if duplicate?
-                        (recur (rest starts))
-                        (enter known visit key () (rest starts))))))))
-            (resume [known finished frames starts]
-              (if-let [[visit key accumulator remaining transition] (peek frames)]
-                (walk known visit key
-                      (if fold (fold-child accumulator finished transition) accumulator)
-                      remaining (pop frames) starts)
-                (next-start known starts)))
-            (walk [known visit key accumulator remaining frames starts]
-              (loop [known known, visit visit, key key
-                     accumulator accumulator, remaining remaining, frames frames]
-                (if-let [remaining (when-not (reduced? accumulator) (seq remaining))]
-                  (let [transition (decode-edge (first remaining))
-                        candidate (prepare-visit visit transition)
-                        candidate (if descend
-                                    (reduce-kv assoc candidate
-                                               (descend accumulator transition candidate))
-                                    candidate)
-                        child (if refine (refine visit candidate) candidate)
-                        child-key (when (and child visit-key) (visit-key child))
-                        duplicate? (and child visit-key (contains? known child-key))
-                        event (when events?
-                                (edge-candidate-event
-                                 visit transition candidate
-                                 (cond
-                                   (nil? child) {:disposition :discarded
-                                                 :reason :on-current-path}
-                                   duplicate? {:disposition :discarded
-                                               :reason :already-visited}
-                                   :else {:disposition :scheduled})))]
-                    (if events?
-                      (cons event
-                            (lazy-seq
-                             (cond
-                               (nil? child)
-                               (walk known visit key accumulator
-                                     (rest remaining) frames starts)
-
-                               duplicate?
-                               (walk known visit key
-                                     (if fold
-                                       (fold-child accumulator
-                                                   (known child-key)
-                                                   transition)
-                                       accumulator)
-                                     (rest remaining) frames starts)
-
-                               :else
-                               (let [frames (conj frames
-                                                  [visit key accumulator
-                                                   (rest remaining) transition])]
-                                 (enter known child child-key frames starts)))))
-                      (cond
-                        (nil? child)
-                        (recur known visit key accumulator (rest remaining) frames)
-
-                        duplicate?
-                        (recur known visit key
-                               (if fold
-                                 (fold-child accumulator
-                                             (known child-key)
-                                             transition)
-                                 accumulator)
-                               (rest remaining) frames)
-
-                        :else
-                        (let [frames (conj frames
-                                           [visit key accumulator (rest remaining) transition])]
-                          (recur (remember known child-key child) child child-key
-                                 (when fold (init child))
-                                 (lazy-seq (successors-of space opts child))
-                                 frames)))))
-                  (let [finished (if fold
-                                   (assoc visit :value (complete (unreduced accumulator)))
-                                   visit)
-                        known (if fold (assoc known key finished) known)]
-                    (cons (if events? (visit-event :exit finished) finished)
-                          (lazy-seq (resume known finished frames starts)))))))]
-      (lazy-seq (next-start (if fold {} (when visit-key #{})) starts)))))
-
-(defn- depth-first [space starts {:keys [visit-key] :as opts} refine output fold]
+(defn- depth-first [space starts {:keys [visit-key] :as opts} refine output]
   (if (= output :enter)
     (explore space opts refine
              (when visit-key #{})
              (frontier/stack-push (frontier/stack) (start-visits opts starts))
              frontier/stack-pop frontier/stack-push)
-    (depth-first-complete space starts opts refine output fold)))
+    (depth-first-engine/complete space starts opts refine output nil)))
 
 (defn dfs
   "Lazily depth-first explores from an ordered collection of starting states.
@@ -380,9 +254,13 @@
   treated as leaves. Visits sharing the selected :visit-key are reported and
   expanded only on their first arrival. Each yielded visit contains :state.
 
-  :emit selects :enter (default), :exit, or :events. Entry and exit modes
-  return untagged visits in pre-order and post-order respectively.
-  With :emit :events, emits {:event :candidate ...} records for each start
+  :visit-order selects :preorder (default) or :postorder. Post-order returns
+  completed visits directly, with the same identity and pruning rules as
+  pre-order; without a fold, this is equivalent to postorder. Invalid orders
+  throw ExceptionInfo when called. An infinite descending branch may never
+  yield a completed visit. :events? true always emits the chronological
+  lifecycle trace, regardless of :visit-order:
+  {:event :candidate ...} records for each start
   and decoded transition, interleaved with {:event :visit ...} lifecycle
   records. Visit records contain :phase :enter or :exit and a nested :visit
   map. Candidate records contain :origin, :visit, and :disposition; edge
@@ -395,10 +273,8 @@
   Event envelope fields are not passed to extensions, the space, :expand?,
   or :visit-key; route context and identity are unchanged.
   An infinite descending branch may produce entries forever without exits.
-  Optional :fold performs memoized bottom-up evaluation as in postorder.
-  It requires a non-nil :visit-key and :emit :exit or :emit :events.
-  Entry events have no computed :value; exits carry the finished :value.
-  Fold initialization is deferred until consumption resumes after entry.
+  Use postorder for convenient post-order traversal and memoized bottom-up
+  evaluation; folds are supported only by that operation.
 
   Options may contain :project and :visit-key, both functions of the full visit
   map. :visit-key defaults to :state; set it to nil to disable deduplication.
@@ -410,20 +286,19 @@
   merge in extension order, with later fields replacing earlier ones; use
   namespaced keys for independently reusable extensions to avoid accidental
   collisions.
-  Folds reserve :value for results and :via and :back-edge for
-  successor views.
   :start and :next prepare candidates before duplicate or path-repeat
   rejection, so they may run for visits that are never emitted. Prefer pure
   callbacks; use result consumption for actions on emitted visits.
-  Invalid output modes and unsupported fold combinations throw ExceptionInfo
-  when called. Unused options are ignored. Data and callback contracts are
-  the caller's responsibility and are not validated."
+  Set :events? true to receive event output. DFS rejects :fold; use postorder
+  for memoized bottom-up evaluation. Unused options are ignored.
+  Data and callback contracts are the caller's responsibility and are not
+  validated."
   ([space starts]
    (dfs space starts {}))
   ([space starts options]
-   (let [output (search-output :dfs options [:enter :exit :events])]
-     (check-fold :dfs options output)
-     (depth-first space starts (search-options options) nil output (:fold options)))))
+   (let [output (depth-first-output :dfs options)]
+     (reject-fold :dfs options)
+     (depth-first space starts (search-options options) nil output))))
 
 (defn- reject-repeated-keys
   "Refinement for simple paths: a candidate whose identity already occurs on
@@ -448,30 +323,31 @@
   for the route of states or trail-extension for the route with edge data.
   Visits are yielded for every path prefix; select goals with ordinary
   sequence functions, and return nil from the space to end a path at a goal.
-  :emit selects :enter (default), :exit, or :events, as in dfs, for each
-  accepted path occurrence rather than each globally distinct key.
-  Event mode includes candidate decisions rejected for repeating a state on
-  the current path. Exit mode gives post-order over path occurrences. :fold
-  is ignored:
-  shared-key memoization is different from occurrence-based evaluation.
-  Output-mode checks and unused-option handling are as in dfs.
-  Enumeration is depth-first, so infinite searches need not be fair."
+  By default, returns accepted path occurrences in pre-order. :events? true
+  includes candidate decisions rejected for repeating a state on the current
+  path. Set :visit-order :postorder to return completed path occurrences
+  directly; this preserves separate routes to shared states. :events? true
+  always returns the chronological lifecycle trace, regardless of
+  :visit-order. Use postorder for shared-key traversal and memoized folds.
+  :fold is ignored. :visit-order accepts :preorder (default) or :postorder;
+  other values throw ExceptionInfo. Other output checks and unused-option
+  handling are as in dfs. Enumeration is depth-first, so infinite searches
+  need not be fair."
   ([space starts]
    (simple-paths space starts {}))
   ([space starts options]
-   (let [output (search-output :simple-paths options [:enter :exit :events])
+   (let [output (depth-first-output :simple-paths options)
          {:keys [visit-key] :as opts} (search-options options)]
      (depth-first space starts (assoc opts :visit-key nil)
                   (when visit-key
                     (reject-repeated-keys visit-key))
-                  output
-                  nil))))
+                  output))))
 
 (defn bfs
   "Lazily breadth-first explores from an ordered collection of starting states.
 
-  Space and route options are the same as in dfs. :emit is :enter (default)
-  or :events; exit-only output throws ExceptionInfo when called.
+  Space and route options are the same as in dfs. By default, returns visits
+  in breadth-first order; :events? true opts into candidate and visit events.
   Unused options, including :fold, are ignored.
   Event output interleaves :candidate records for starts and queued
   transitions with :visit records. Each :candidate event is emitted when
@@ -492,10 +368,10 @@
   ([space starts]
    (bfs space starts {}))
   ([space starts options]
-   (let [output (search-output :bfs options [:enter :events])
+   (let [events? (event-output? :bfs options)
          {:keys [visit-key] :as opts} (search-options options)
          starts (start-visits opts starts)]
-     (if (= output :events)
+     (if events?
        (breadth-first-events
         space opts (when visit-key #{})
         (frontier/queue-push
@@ -514,11 +390,11 @@
   this cycle check; traversal of a cycle may then not terminate.
   The order is topological only for a DAG. Route options are as in dfs.
 
-  This is the exit view of the shared DFS lifecycle, without event tags;
-  equivalent to dfs with :emit :exit, including optional :fold evaluation.
-  :emit defaults to :exit; :events opts into the full DFS event stream.
-  Other :emit values throw ExceptionInfo when called.
+  This is the completed-visit view of the shared DFS lifecycle. Set
+  :events? true to opt into the full DFS event stream.
   Without a fold, :visit-key nil visits each occurrence, as in dfs.
+  Without a fold, ordinary results equal dfs with :visit-order :postorder.
+  This operation always uses post-order; :visit-order is unused.
 
   Optional :fold computes a :value on each completed visit. It is a map:
     :init   (visit -> accumulator), required
@@ -562,9 +438,12 @@
   ([space starts]
    (postorder space starts {}))
   ([space starts options]
-   (let [output (search-output :postorder options :exit [:exit :events])]
-     (check-fold :postorder options output)
-     (depth-first space starts (search-options options) nil output (:fold options)))))
+   (let [events? (event-output? :postorder options)]
+     (check-fold options)
+     (let [opts (search-options options)]
+       (depth-first-engine/complete space starts opts nil
+                                    (if events? :events :exit)
+                                    (:fold options))))))
 
 (defn propagate
   "Lazily propagates and joins values through a state space.
@@ -601,14 +480,14 @@
   whether values stabilize. Every expanded state must produce finitely many
   transitions. These are caller assumptions, not runtime checks. Input map
   iteration and successor order determine the order of intermediate results.
-  :emit :events wraps each progress record in {:event :progress :record ...};
-  the default :emit :enter preserves the bare records. Other :emit values
-  throw ExceptionInfo. :fold is ignored. A missing :bottom or nil :join
-  throws ExceptionInfo when called."
+  By default, returns bare progress records; :events? true wraps each record
+  in {:event :progress :record ...}.
+  :fold is ignored. A missing :bottom or nil :join throws ExceptionInfo when
+  called."
   [space initial-values {:keys [bottom join] :as options}]
   (check-non-nil-option :propagate :join join)
   (check-present-option :propagate options :bottom)
-  (let [output (search-output :propagate options [:enter :events])
+  (let [events? (event-output? :propagate options)
         opts {:project (get options :project :state)
               :decode-edge (get options :decode-edge default-decode-edge)
               :expand? (get options :expand? (constantly true))}]
@@ -639,7 +518,7 @@
                                (conj pending state)
                                (conj changes {:state state :value value})])))
                         [values queue pending []]
-                        (successors-of space opts visit))]
+                        (traversal/successors-of space opts visit))]
                    (cons {:values values
                           :processed state
                           :changes changes}
@@ -651,7 +530,7 @@
                    (let [initial-queue (into clojure.lang.PersistentQueue/EMPTY
                                              (keys initial-values))]
                      (run initial-values initial-queue (set initial-queue)))))]
-        (if (= output :events)
+        (if events?
           (map-lazy #(hash-map :event :progress :record %) progress)
           progress)))))
 
@@ -704,7 +583,7 @@
                 settled
                 state)))
    state
-   (successors-of space opts visit)))
+   (traversal/successors-of space opts visit)))
 
 (defn best-first
   "Lazily selects the lowest-priority pending visit, best-first.
@@ -738,15 +617,15 @@
   and edge costs bounded below by a positive value. :project and :visit-key
   receive a visit map containing :state and extension values, and :visit-key
   must not be nil.
-  :emit is :enter (default) or :events. Event output reports start and edge
+  By default, returns selected visits. :events? true reports start and edge
   candidates with :disposition and (for queued candidates) :effect or
   :reason, as well as :visit events. A visit emits :phase :enter when
   selected and settled, then :phase :expand after its outgoing transitions
   have been handled. An expansion is local, not completion of descendants.
   Improved pending candidates do not emit visits until selected. Event
-  envelopes never enter callbacks or identity functions. Invalid output
-  modes throw ExceptionInfo when called. Unused options, including :fold,
-  are ignored.
+  envelopes never enter callbacks or identity functions. Unused options,
+  including :fold, are
+  ignored.
   Starts and each expanded state's transitions must be finite. Each result
   contains :state and extension values. A nil :visit-key throws ExceptionInfo
   when called. Starting states are consumed and
@@ -755,7 +634,7 @@
   ([space starts]
    (best-first space starts {}))
   ([space starts options]
-   (let [output (search-output :best-first options [:enter :events])
+   (let [events? (event-output? :best-first options)
          _ (check-non-nil-option :best-first :visit-key
                                  (get options :visit-key :state))
          priority (get options :priority :distance)
@@ -763,7 +642,7 @@
                    (with-required options distance-extension)
                    options)
          {:keys [start-callbacks visit-key] :as opts}
-         (assoc (search-options options) :priority priority :emit output)]
+         (assoc (search-options options) :priority priority)]
      (letfn [(search [queued settled queue order]
                (lazy-seq
                 (when (seq queue)
@@ -786,11 +665,11 @@
                         key (visit-key visit)
                         queued (dissoc queued key)
                         settled (conj settled key)]
-                    (cons (visit-event :enter visit)
+                    (cons (traversal/visit-event :enter visit)
                           (lazy-seq
                            (relax-events visit settled
                                          [queued queue order]
-                                         (seq (successors-of space opts visit)))))))))
+                                         (seq (traversal/successors-of space opts visit)))))))))
              (relax-events [visit settled state successors]
                (lazy-seq
                 (if-let [successors (seq successors)]
@@ -798,26 +677,28 @@
                         candidate ((:prepare-visit opts) visit transition)
                         [next-state decision]
                         (enqueue-event opts candidate settled state)]
-                    (cons (edge-candidate-event visit transition candidate decision)
+                    (cons (traversal/edge-candidate-event visit transition candidate decision)
                           (relax-events visit settled next-state
                                         (rest successors))))
-                  (cons (visit-event :expand visit)
+                  (cons (traversal/visit-event :expand visit)
                         (search-events (first state) settled (second state)
                                        (nth state 2))))))
              (initialize-starts [starts state]
                (lazy-seq
                 (if-let [starts (seq starts)]
-                  (let [visit (initialize-visit start-callbacks {:state (first starts)})
+                  (let [visit (traversal/initialize-visit
+                               start-callbacks {:state (first starts)})
                         [next-state decision] (enqueue-event opts visit #{} state)]
-                    (cons (candidate-event :start visit decision)
+                    (cons (traversal/candidate-event :start visit decision)
                           (initialize-starts (rest starts) next-state)))
                   (search-events (first state) #{} (second state) (nth state 2)))))]
        (lazy-seq
-        (if (= output :events)
+        (if events?
           (initialize-starts starts [{} (sorted-map) 0])
           (let [[queued queue order]
                 (reduce (fn [state start]
-                          (enqueue opts (initialize-visit start-callbacks {:state start})
+                          (enqueue opts (traversal/initialize-visit
+                                         start-callbacks {:state start})
                                    #{} state))
                         [{} (sorted-map) 0]
                         starts)]

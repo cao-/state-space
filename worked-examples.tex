@@ -1513,7 +1513,7 @@ Even a~folder with no subfolders has both events:
    :tests []})
 
 (def scan-events
-  (ss/dfs project-folders [:project] {:emit :events}))
+  (ss/dfs project-folders [:project] {:events? true}))
 
 (mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
       (filter #(= :visit (:event %)) scan-events))
@@ -1568,7 +1568,7 @@ because home is already on that route:
 (mapv (fn [{:keys [phase visit]}] [(:path visit) phase])
       (filter #(= :visit (:event %))
       (ss/simple-paths route-prefix-map [:home]
-                       {:emit :events :extensions [ss/path-extension]})))
+                       {:events? true :extensions [ss/path-extension]})))
 ;; => [[[:home] :enter]
 ;;     [[:home :park] :enter]
 ;;     [[:home :park :museum] :enter] [[:home :park :museum] :exit]
@@ -1579,12 +1579,14 @@ because home is already on that route:
 \endtt
 
 An exit means every allowed continuation of this particular prefix has
-been handled. Request exit-only output to get the finish order directly:
+been handled. Request post-order visits to get the finish order directly,
+without event envelopes:
 
 \begtt \hisyntax{clojure}
 (mapv :path
       (ss/simple-paths route-prefix-map [:home]
-                       {:emit :exit :extensions [ss/path-extension]}))
+                       {:visit-order :postorder
+                        :extensions [ss/path-extension]}))
 ;; => [[:home :park :museum] [:home :park]
 ;;     [:home :market :museum] [:home :market] [:home]]
 \endtt
@@ -1616,7 +1618,7 @@ route from it has finished:
    :goal []})
 
 (def progress-options
-  {:emit :events
+  {:events? true
    :extensions [ss/path-extension]
    :decode-edge (fn [[state weight]] {:state state :weight weight})})
 
@@ -2065,8 +2067,8 @@ The fold never requests the transitions to \code{:b2} or \code{:b3}.
 To trace that same computation, change only the output selection:
 
 \begtt \hisyntax{clojure}
-(let [events (ss/dfs pruning-game [:root]
-                     (assoc pruning-options :emit :events))]
+(let [events (ss/postorder pruning-game [:root]
+                           (assoc pruning-options :events? true))]
   [(frequencies (map :phase (filter #(= :visit (:event %)) events)))
    (get-in (last events) [:visit :value])])
 ;; => [{:enter 11 :exit 11} 3]

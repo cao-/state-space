@@ -14,7 +14,7 @@
 (deftest dfs-lifecycle-emits-nested-entry-and-exit-snapshots
   (let [graph {:a [:b :c] :b [:d]}
         options {:extensions [search/path-extension search/depth-extension]}
-        events (vec (search/dfs graph [:a :other] (assoc options :emit :events)))
+        events (vec (search/dfs graph [:a :other] (assoc options :events? true)))
         visits-at (fn [phase]
                     (mapv #(dissoc % :phase)
                           (filter #(= phase (:phase %)) (visit-snapshots events))))]
@@ -25,12 +25,12 @@
     (is (= (vec (search/dfs graph [:a :other] options)) (visits-at :enter)))
     (is (= (vec (search/postorder graph [:a :other] options)) (visits-at :exit)))
     (is (= (visits-at :enter)
-           (vec (search/dfs graph [:a :other] (assoc options :emit :enter))))))
-  (is (empty? (search/dfs {} [] {:emit :events}))))
+           (vec (search/dfs graph [:a :other] options))))
+  (is (empty? (search/dfs {} [] {:events? true})))))
 
 (deftest dfs-lifecycle-preserves-identity-sharing-and-cycles
   (let [graph {:a [:b :c] :b [:a :d] :c [:d] :d [:d]}
-        events (vec (search/dfs graph [:a :a :d] {:emit :events}))]
+        events (vec (search/dfs graph [:a :a :d] {:events? true}))]
     (is (= [[:a :enter] [:b :enter] [:d :enter] [:d :exit]
             [:b :exit] [:c :enter] [:c :exit] [:a :exit]]
            (event-phases events))))
@@ -38,10 +38,10 @@
     (is (= [[nil :enter] [false :enter] [false :exit] [nil :exit]]
            (event-phases
             (search/dfs {nil [false] false [nil]}
-                        [nil false] {:emit :events})))))
+                        [nil false] {:events? true})))))
   (testing "context-sensitive keys distinguish separate computations"
     (let [events (search/dfs {:a [:d :b] :b [:d]} [:a]
-                            {:emit :events
+                            {:events? true
                              :extensions [search/depth-extension]
                              :visit-key (juxt :state :depth)})]
       (is (= [[:d 1] [:d 2] [:b 1] [:a 0]]
@@ -55,7 +55,7 @@
                   (swap! expanded conj state)
                   (case state :root [:pruned :leaf] :pruned [:hidden] []))
                 [:root]
-                {:emit :events :expand? #(not= :pruned (:state %))})]
+                {:events? true :expand? #(not= :pruned (:state %))})]
     (is (= [[:root :enter] [:pruned :enter] [:pruned :exit]
             [:leaf :enter] [:leaf :exit] [:root :exit]]
            (event-phases events)))
@@ -71,7 +71,7 @@
                   (record :space visit)
                   (when (= :root (:state visit)) [:leaf :leaf]))
                 [:root :root]
-                {:emit :events
+                {:events? true
                  :project (fn [visit] (record :project visit) visit)
                  :visit-key (fn [visit] (record :key visit) (:state visit))
                  :expand? (fn [visit] (record :expand visit) true)
@@ -100,7 +100,7 @@
                   (swap! calls conj [:space state])
                   (when (= :root state) [:leaf :later]))
                 [:root]
-                {:emit :events
+                {:events? true
                  :decode-edge (fn [state]
                                 (swap! calls conj [:decode state])
                                 {:state state})})]
@@ -135,7 +135,7 @@
   (testing "infinite starts are initialized only when their entry is requested"
     (let [initialized (atom [])
           events (search/dfs {} (range)
-                             {:emit :events
+                             {:events? true
                               :extensions
                               [{:start (fn [{:keys [state]}]
                                          (swap! initialized conj state) {})}]})]
@@ -146,7 +146,7 @@
     (let [decoded (atom [])
           events (search/dfs
                   (fn [state] (when (= :root state) (range))) [:root]
-                  {:emit :events
+                  {:events? true
                    :decode-edge (fn [state]
                                   (swap! decoded conj state)
                                   {:state state})})]
@@ -158,11 +158,11 @@
            (filterv #(= :enter (:phase %))
                     (visit-snapshots
                      (take 200 (search/dfs (fn [n] [(inc n)]) [0]
-                                           {:emit :events :visit-key nil}))))))))
+                                           {:events? true :visit-key nil}))))))))
 
 (deftest dfs-lifecycle-without-deduplication-pairs-each-occurrence
   (let [events (search/dfs {:root [:leaf :leaf]} [:root :root]
-                          {:emit :events :visit-key nil})]
+                          {:events? true :visit-key nil})]
     (is (= (vec (mapcat identity
                        (repeat 2 [[:root :enter] [:leaf :enter] [:leaf :exit]
                                   [:leaf :enter] [:leaf :exit] [:root :exit]])))
@@ -171,7 +171,7 @@
 (deftest simple-path-lifecycle-pairs-paths-and-rejects-cycles
   (let [graph {:a [:b :c] :b [:a :c] :c [:a]}
         options {:extensions [search/path-extension]}
-        events (vec (search/simple-paths graph [:a] (assoc options :emit :events)))]
+        events (vec (search/simple-paths graph [:a] (assoc options :events? true)))]
     (is (= [[[:a] :enter] [[:a :b] :enter] [[:a :b :c] :enter]
             [[:a :b :c] :exit] [[:a :b] :exit] [[:a :c] :enter]
             [[:a :c] :exit] [[:a] :exit]]
@@ -179,14 +179,32 @@
                  (filter #(= :visit (:event %)) events))))
     (is (= (vec (search/simple-paths graph [:a] options))
            (mapv #(dissoc % :phase)
-                 (filter #(= :enter (:phase %)) (visit-snapshots events)))))))
+                 (filter #(= :enter (:phase %)) (visit-snapshots events)))))
+    (let [completed-visits
+          (search/simple-paths graph [:a]
+                               (assoc options :visit-order :postorder))
+          traced-visits
+          (search/simple-paths graph [:a]
+                               (assoc options :events? true
+                                      :visit-order :postorder))]
+      (is (= [[:a :b :c] [:a :b] [:a :c] [:a]]
+             (mapv :path completed-visits)))
+      (is (= completed-visits
+             (mapv :visit
+                   (filter #(and (= :visit (:event %))
+                                 (= :exit (:phase %)))
+                           events))))
+      (is (= events traced-visits)))))
 
 (deftest dfs-lifecycle-and-its-views-are-stack-safe
   (let [depth 20000
         space (fn [n] (when (< n depth) [(inc n)]))]
     (is (= (range (inc depth)) (map :state (search/dfs space [0]))))
     (is (= (range depth -1 -1) (map :state (search/postorder space [0]))))
-    (let [events (search/dfs space [0] {:emit :events})]
+    (doseq [algorithm [search/dfs search/simple-paths]]
+      (is (= (range depth -1 -1)
+             (map :state (algorithm space [0] {:visit-order :postorder})))))
+    (let [events (search/dfs space [0] {:events? true})]
       (is (= (* 3 (inc depth)) (count events)))
       (is (= (range (inc depth))
              (map :state (take (inc depth) (visit-snapshots events)))))
@@ -201,7 +219,7 @@
                 (fn [state]
                   (swap! expanded conj state)
                   (case state :root [:leaf :broken] :broken (throw error) []))
-                [:root] {:emit :events})]
+                [:root] {:events? true})]
     (is (= [[:root :enter] [:leaf :enter] [:leaf :exit] [:broken :enter]]
            (event-phases (take 7 events))))
     (is (= [:root :leaf] @expanded))
@@ -230,39 +248,109 @@
     (is (= [:root :left :shared :right] @initialized))
     (is (= [:shared :left :shared :right] @edges))))
 
-(deftest depth-first-output-selection-is-consistent
+(deftest depth-first-event-entries-match-default-output
   (doseq [algorithm [search/dfs search/simple-paths]
           options [{} {:visit-key nil}
                    {:extensions [search/path-extension search/depth-extension]}]]
     (let [graph {:root [:a :b] :a [:shared] :b [:shared]}
-          events (vec (algorithm graph [:root] (assoc options :emit :events)))]
-      (doseq [phase [:enter :exit]]
-        (is (= (mapv #(dissoc % :phase)
-                     (filter #(= phase (:phase %)) (visit-snapshots events)))
-               (vec (algorithm graph [:root] (assoc options :emit phase)))))))))
+          events (vec (algorithm graph [:root] (assoc options :events? true)))]
+      (is (= (mapv #(dissoc % :phase)
+                   (filter #(= :enter (:phase %)) (visit-snapshots events)))
+             (vec (algorithm graph [:root] options)))))))
 
 (deftest simple-path-exits-preserve-separate-route-occurrences
   (is (= [[:root :a :shared] [:root :a]
           [:root :b :shared] [:root :b] [:root]]
          (mapv :path
-               (search/simple-paths
-                {:root [:a :b] :a [:root :shared] :b [:shared]}
-                [:root]
-                {:emit :exit :extensions [search/path-extension]})))))
+               (map :visit
+                    (filter #(= :exit (:phase %))
+                            (search/simple-paths
+                             {:root [:a :b] :a [:root :shared] :b [:shared]}
+                             [:root]
+                             {:events? true
+                              :extensions [search/path-extension]})))))))
 
-(deftest postorder-is-the-dfs-exit-view-including-without-deduplication
-  (doseq [options [{} {:visit-key nil}
-                   {:fold {:init (constantly 1)
-                           :step (fn [n child] (+ n (:value child)))}}]]
+(deftest postorder-is-the-completed-view-of-dfs-events
+  (doseq [options [{} {:visit-key nil}]]
     (let [graph {:root [:a :b] :a [:shared] :b [:shared]}]
       (is (= (vec (search/postorder graph [:root :root] options))
-             (vec (search/dfs graph [:root :root] (assoc options :emit :exit))))))))
+             (mapv :visit
+                   (filter #(and (= :visit (:event %))
+                                 (= :exit (:phase %)))
+                           (search/dfs graph [:root :root]
+                                       (assoc options :events? true)))))))))
 
-(deftest dfs-fold-events-expose-results-only-on-exit-and-defer-computation
+(deftest depth-first-visit-orders-match-lifecycle-views
+  (doseq [edges (range 512)
+          algorithm [search/dfs search/simple-paths]
+          options [{} {:extensions [search/path-extension search/depth-extension]}]]
+    (let [graph (into {} (for [from (range 3)]
+                           [from (vec (for [to (range 3)
+                                           :when (bit-test edges (+ (* from 3) to))]
+                                       to))]))
+          starts [0 1 2 0]
+          events (vec (algorithm graph starts (assoc options :events? true)))]
+      (doseq [[order phase] [[:preorder :enter] [:postorder :exit]]]
+        (let [ordered-options (assoc options :visit-order order)
+              visits (vec (algorithm graph starts ordered-options))]
+          (is (= (mapv :visit
+                       (filter #(and (= :visit (:event %))
+                                     (= phase (:phase %)))
+                               events))
+                 visits))
+          (is (= visits
+                 (vec (algorithm graph starts (assoc ordered-options :events? false)))))
+          (is (= events
+                 (vec (algorithm graph starts (assoc ordered-options :events? true))))))))))
+
+(deftest dfs-postorder-preserves-identity-and-pruning
+  (let [graph {:root [:shared :via :pruned]
+               :via [:root :shared]
+               :pruned [:hidden]}]
+    (doseq [options [{} {:visit-key (juxt :state :depth)
+                        :extensions [search/depth-extension]
+                        :expand? #(< (:depth %) 3)}
+                     {:visit-key nil :expand? #(not= :via (:state %))}
+                     {:expand? #(not= :pruned (:state %))}]]
+      (is (= (vec (search/postorder graph [:root :root] options))
+             (vec (search/dfs graph [:root :root]
+                              (assoc options :visit-order :postorder))))))))
+
+(deftest depth-first-postorder-is-lazy-and-propagates-errors
+  (doseq [algorithm [search/dfs search/simple-paths]]
+    (let [calls (atom [])
+          error (ex-info "Successor generation failed" {:state :broken})
+          visits (algorithm
+                  (fn [state]
+                    (swap! calls conj [:space state])
+                    (case state :root [:leaf :broken] :broken (throw error) []))
+                  [:root]
+                  {:visit-order :postorder
+                   :decode-edge (fn [state]
+                                  (swap! calls conj [:decode state])
+                                  {:state state})})]
+      (is (empty? @calls))
+      (is (= {:state :leaf} (first visits)))
+      (is (= [[:space :root] [:decode :leaf] [:space :leaf]] @calls))
+      (is (identical? error
+                      (try (second visits)
+                           (catch clojure.lang.ExceptionInfo actual actual)))))
+    (let [decoded (atom [])
+          visits (algorithm
+                  (fn [state] (when (= :root state) (range))) [:root]
+                  {:visit-order :postorder
+                   :decode-edge (fn [state]
+                                  (swap! decoded conj state)
+                                  {:state state})})]
+      (is (= [{:state 0} {:state 1}] (vec (take 2 visits))))
+      (is (= [0 1] @decoded)))
+    (is (empty? (algorithm {} [] {:visit-order :postorder})))))
+
+(deftest postorder-fold-events-expose-results-only-on-exit-and-defer-computation
   (let [calls (atom [])
-        events (search/dfs
+        events (search/postorder
                 {:root [:a :b] :a [:shared] :b [:shared]} [:root]
-                {:emit :events
+                {:events? true
                  :fold {:init (fn [{:keys [state]}]
                                 (swap! calls conj [:init state]) 1)
                         :step (fn [n child]
@@ -294,12 +382,12 @@
     (is (= 4 (count (filter #(= :init (first %)) @calls))))
     (is (= 4 (count (filter #(= :step (first %)) @calls)))))))
 
-(deftest dfs-fold-events-support-cycles-early-stopping-and-false-values
+(deftest postorder-fold-events-support-cycles-early-stopping-and-false-values
   (testing "active back edges are phase-free and have no computed value"
     (let [views (atom [])
-          events (search/dfs
+          events (search/postorder
                   {:root [:root :leaf]} [:root]
-                  {:emit :events
+                  {:events? true
                    :fold {:init (constantly 0)
                           :step (fn [n child] (swap! views conj child) (inc n))}})]
       (is (= [[:root :enter] [:leaf :enter] [:leaf :exit] [:root :exit]]
@@ -308,9 +396,9 @@
       (is (= [false true] (mapv #(contains? % :value) @views)))))
   (doseq [value [nil false]]
     (let [calls (atom [])
-          events (search/dfs
+          events (search/postorder
                   (fn [_] (throw (Exception. "Unexpected expansion"))) [:root]
-                  {:emit :events
+                  {:events? true
                    :fold {:init (fn [_] (swap! calls conj :init) (reduced value))
                           :step (fn [_ _] (throw (Exception. "Unexpected step")))
                           :finish (fn [v] (swap! calls conj :finish) v)}})]
@@ -322,9 +410,9 @@
       (is (= [:init :finish] @calls))))
   (testing "a reduced step suppresses later successor decoding"
     (let [decoded (atom [])
-          events (search/dfs
+          events (search/postorder
                   {:root [:leaf :unused]} [:root]
-                  {:emit :events
+                  {:events? true
                    :decode-edge (fn [state] (swap! decoded conj state) {:state state})
                    :fold {:init (constantly nil)
                           :step (fn [_ _] (reduced :done))}})]
@@ -335,20 +423,28 @@
 
 (deftest unsupported-execution-modes-fail-explicitly
   (doseq [[algorithm options expected-key]
-          [[search/dfs {:emit :unknown} :emit]
-           [search/simple-paths {:emit nil} :emit]
-           [search/simple-paths {:emit :unknown} :emit]
-           [search/dfs {:fold {} :emit :enter} :emit]
-           [search/dfs {:fold {}} :emit]
-           [search/dfs {:fold {} :emit :exit :visit-key nil} :visit-key]
-           [search/dfs {:fold {} :emit :events :visit-key nil} :visit-key]
-           [search/bfs {:emit :exit} :emit]
-           [search/bfs {:emit nil} :emit]
-           [search/best-first {:emit :exit} :emit]
-           [search/best-first {:emit nil} :emit]
-           [search/postorder {:emit :enter} :emit]
-           [search/postorder {:emit :unknown} :emit]
-           [search/postorder {:emit nil} :emit]
+          [[search/dfs {:events? :invalid} :events?]
+           [search/simple-paths {:events? nil} :events?]
+           [search/simple-paths {:events? :invalid} :events?]
+           [search/simple-paths {:visit-order :invalid} :visit-order]
+           [search/dfs {:visit-order :invalid} :visit-order]
+           [search/dfs {:visit-order nil :events? true} :visit-order]
+           [search/simple-paths {:visit-order nil :events? true} :visit-order]
+           [search/dfs {:emit :events} :emit]
+           [search/simple-paths {:emit :events} :emit]
+           [search/dfs {:fold {}} :fold]
+           [search/bfs {:emit :events} :emit]
+           [search/best-first {:emit :events} :emit]
+           [search/postorder {:emit :events} :emit]
+           [search/bfs {:events? :invalid} :events?]
+           [search/best-first {:events? nil} :events?]
+           [search/postorder {:events? :invalid} :events?]
+           [(fn [_ starts options]
+              (search/propagate {} {} (assoc options :bottom 0 :join max)))
+            {:events? :invalid} :events?]
+           [(fn [_ starts options]
+              (search/propagate {} {} (assoc options :bottom 0 :join max)))
+            {:emit :events} :emit]
            [search/best-first {:visit-key nil} :visit-key]
            [search/postorder {:fold {} :visit-key nil} :visit-key]]]
     (let [error (try
@@ -359,20 +455,19 @@
 
 (deftest unused-options-are-ignored-by-every-operation
   (let [graph {:root [:leaf]}
-        unrelated {:events? true :unknown-option :unused}
+        unrelated {:unrecognized-events? true :unknown-option :unused}
         fold {:init (constantly 1)
               :step (fn [n child] (+ n (:value child)))}
         cases [[search/dfs {} {:priority nil :bottom nil :join nil}]
-               [search/dfs {:emit :events} {:priority nil :bottom nil :join nil}]
-               [search/dfs {:emit :exit :fold fold} {:priority nil :bottom nil :join nil}]
+             [search/dfs {:events? true} {:priority nil :bottom nil :join nil}]
                [search/simple-paths {} {:fold fold :priority nil :bottom nil :join nil}]
-               [search/simple-paths {:emit :events}
+               [search/simple-paths {:events? true}
                 {:fold fold :priority nil :bottom nil :join nil}]
                [search/bfs {} {:fold fold :priority nil :bottom nil :join nil}]
-               [search/bfs {:emit :events}
+               [search/bfs {:events? true}
                 {:fold fold :priority nil :bottom nil :join nil}]
                [search/best-first {} {:fold fold :bottom nil :join nil}]
-               [search/best-first {:emit :events} {:fold fold :bottom nil :join nil}]
+               [search/best-first {:events? true} {:fold fold :bottom nil :join nil}]
                [search/postorder {} {:priority nil :bottom nil :join nil}]
                [search/postorder {:fold fold}
                 {:priority nil :bottom nil :join nil}]]]
@@ -384,20 +479,23 @@
     (is (= (vec (search/propagate graph {:root #{:fact}} options))
            (vec (search/propagate
                  graph {:root #{:fact}}
-                 (merge options {:emit :enter :fold {} :priority nil
+                 (merge options {:fold {} :priority nil
                                  :visit-key nil :extensions [{}]
-                                 :events? true :unknown-option :unused})))))))
+                                 :unrecognized-events? true
+                                 :unknown-option :unused})))))))
 
 (deftest execution-mode-checks-run-before-traversal-callbacks
   (doseq [[algorithm options]
-          [[search/dfs {:emit :unknown}]
-           [search/simple-paths {:emit :unknown}]
-           [search/bfs {:emit :exit}]
-           [search/best-first {:emit :exit}]
-           [search/postorder {:emit :enter}]
-           [search/best-first {:visit-key nil}]
+          [[search/dfs {:events? :invalid}]
+           [search/simple-paths {:events? :invalid}]
+           [search/simple-paths {:visit-order :invalid}]
+           [search/dfs {:visit-order :invalid}]
+           [search/dfs {:emit :events}]
            [search/dfs {:fold {}}]
-           [search/dfs {:emit :events :fold {} :visit-key nil}]
+           [search/bfs {:events? :invalid}]
+           [search/best-first {:events? :invalid}]
+           [search/postorder {:events? :invalid}]
+           [search/best-first {:visit-key nil}]
            [search/postorder {:fold {} :visit-key nil}]]]
     (let [calls (atom [])
           options (assoc options :extensions
@@ -407,6 +505,42 @@
       (is (thrown? clojure.lang.ExceptionInfo
                    (algorithm (fn [_] (swap! calls conj :space) []) [:root] options)))
       (is (empty? @calls)))))
+
+(deftest postorder-validates-fold-callbacks-before-traversal
+  (doseq [fold [:invalid
+                {:step (fn [_ _] nil)}
+                {:init (fn [_] nil)}
+                {:init (fn [_] nil) :step (fn [_ _] nil) :finish nil}
+                {:init (fn [_] nil) :step (fn [_ _] nil) :descend nil}]]
+    (let [calls (atom [])
+          error (try
+                  (search/postorder
+                   (fn [_] (swap! calls conj :space) [])
+                   [:root]
+                   {:extensions [{:start (fn [_]
+                                           (swap! calls conj :start)
+                                           {})}]
+                    :fold fold})
+                  nil
+                  (catch clojure.lang.ExceptionInfo error error))]
+      (is (instance? clojure.lang.ExceptionInfo error))
+      (is (= :fold (:option (ex-data error))))
+      (is (empty? @calls)))))
+
+(deftest false-events-option-preserves-default-output
+  (let [graph {:root [:a :b] :a [:shared] :b [:shared]}
+        cases [[search/dfs {}]
+               [search/simple-paths {}]
+               [search/bfs {}]
+               [search/best-first {}]
+               [search/postorder {}]]]
+    (doseq [[algorithm options] cases]
+      (is (= (vec (algorithm graph [:root] options))
+             (vec (algorithm graph [:root] (assoc options :events? false))))))
+    (let [options {:bottom #{} :join set/union}]
+      (is (= (vec (search/propagate graph {:root #{:fact}} options))
+             (vec (search/propagate graph {:root #{:fact}}
+                                    (assoc options :events? false))))))))
 
 (deftest propagate-validates-required-options-before-processing
   (doseq [[options expected-option]
@@ -425,9 +559,10 @@
       (is (empty? @calls))))
   (testing "unsupported progress output fails explicitly"
     (let [error (try
-                  (search/propagate {} {} {:bottom 0 :join max :emit :unknown})
+                  (search/propagate {} {} {:bottom 0 :join max
+                                           :events? :invalid})
                   (catch clojure.lang.ExceptionInfo error error))]
-      (is (= :emit (:option (ex-data error))))
+      (is (= :events? (:option (ex-data error))))
       (is (= :propagate (:algorithm (ex-data error))))))
   (testing "nil is a valid bottom value when the option is present"
     (let [progress (search/propagate
@@ -455,7 +590,7 @@
                                               :when (bit-test edges (+ (* from 3) to))]
                                           to))]))
             expected (reference graph [0 1 2 0])
-            events (vec (search/dfs graph [0 1 2 0] {:emit :events}))]
+            events (vec (search/dfs graph [0 1 2 0] {:events? true}))]
         (is (= expected (event-phases events))
             (str "Lifecycle for graph " graph))
         (is (= (mapv first (filter #(= :enter (second %)) expected))
@@ -1278,13 +1413,11 @@
                     :step (fn [children child]
                             (conj children [(:state child) (:back-edge child)
                                             (:value child)]))}
-              events (search/dfs graph (range 3) {:emit :events :fold fold})]
+              events (search/postorder graph (range 3)
+                                       {:events? true :fold fold})]
           (is (= @expected
                  (vec (search/postorder graph (range 3) {:fold fold})))
               (str "Postorder graph mask " mask))
-          (is (= @expected
-                 (vec (search/dfs graph (range 3) {:emit :exit :fold fold})))
-              (str "DFS exit graph mask " mask))
           (is (= @expected
                  (mapv #(dissoc % :phase)
                        (filter #(= :exit (:phase %))

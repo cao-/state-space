@@ -42,13 +42,20 @@ Add the library to your `deps.edn` dependencies:
 
 ```clojure
 {:deps
- {org.clojars.cao/state-space {:mvn/version "0.3.0"}}}
+ {org.clojars.cao/state-space {:mvn/version "0.5.0"}}}
 ```
 
 The examples below describe the source in this checkout. To use it from
-another project, replace `{:mvn/version "0.3.0"}` with
+another project, replace `{:mvn/version "0.5.0"}` with
 `{:local/root "../state-space"}`, adjusting the path to your checkout.
 Use the documentation attached to a release when using its published artifact.
+
+## API stability
+
+The public API is still evolving before 1.0.0. Releases may include breaking
+changes to functions, options, callback contracts, or event shapes. Pin the
+version you have tested and review the release notes before upgrading; the
+documentation attached to each release describes that version's API.
 
 ## Quick start
 
@@ -88,6 +95,17 @@ does not repeat a state, use `simple-paths`:
 ;; => [[:start :left :goal] [:start :right :goal]]
 ```
 
+For route occurrences in completion order, request post-order directly:
+
+```clojure
+(->> (ss/simple-paths graph [:start]
+                      {:visit-order :postorder
+                       :extensions [ss/path-extension]})
+     (filter #(= :goal (:state %)))
+     (mapv :path))
+;; => [[:start :left :goal] [:start :right :goal]]
+```
+
 When available moves depend on more than location, include that information
 in the state. For example, `[:junction 3]` could represent a vehicle at a
 junction with three units of fuel remaining: reaching the same junction
@@ -98,12 +116,15 @@ search.
 Choose an algorithm based on the result you need:
 
 - `dfs` explores depth-first; it does not minimize route length.
+  Use `:visit-order :postorder` for completed visits instead of entry visits.
 - `bfs` finds states in the fewest transitions when all transitions have
   equal cost.
 - `best-first` orders visits by cumulative cost by default (Dijkstra's
   algorithm); edge weights must be non-negative for its shortest-path
   guarantee.
 - `simple-paths` enumerates routes without repeating a state on a route.
+  Use `:visit-order :postorder` to return each route occurrence after its
+  descendants, without wrapping results as diagnostic events.
 - `postorder` visits successors before their parents, useful for dependency
   ordering and memoized bottom-up computations. Its optional `:fold` combines
   child results incrementally and can skip remaining children once a result
@@ -220,21 +241,30 @@ so you can inspect intermediate results instead of taking only the last.
 
 ## Advanced: traversal output and tracing
 
-Ordinary searches need no output options. When you need depth-first return
-order (children before their parent) or want to observe traversal decisions,
-select an output. `:events` returns a lazy stream of tagged event maps:
+Ordinary searches need no output options. Set `:events? true` when you want to
+observe traversal decisions; this returns a lazy stream of tagged event maps:
 
-| Operation | Default output | `:emit :events` |
+| Operation | Default output | `:events? true` |
 |-----------|---------------|-----------------|
-| `dfs`, `simple-paths` | Pre-order visits (`:emit :enter`) | Candidate decisions and visit entry/return events |
+| `dfs`, `simple-paths` | Pre-order visits | Candidate decisions and visit entry/return events |
 | `bfs`, `best-first` | Ordinary visits | Candidate decisions and visit entry/expansion events |
 | `postorder` | Completed visits | The shared DFS event stream |
 | `propagate` | Bare progress records | Progress records wrapped in event envelopes |
 
+Without it, each operation returns ordinary results. `dfs` and `simple-paths`
+accept `:visit-order :postorder` for completion-order results without diagnostic
+events. `postorder` is the convenient post-order operation and additionally
+supports bottom-up folds; `dfs` does not accept `:fold`.
+
+```clojure
+(mapv :state (ss/dfs graph [:start] {:visit-order :postorder}))
+;; => [:goal :left :right :start]
+```
+
 ```clojure
 (mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
       (filter #(= :visit (:event %))
-              (ss/dfs {:root [:left :right]} [:root] {:emit :events})))
+              (ss/dfs {:root [:left :right]} [:root] {:events? true})))
 ;; => [[:root :enter] [:left :enter] [:left :exit]
 ;;     [:right :enter] [:right :exit] [:root :exit]]
 ```
@@ -292,17 +322,22 @@ shorter for a small tree; folds supply stack safety and contextual memoization.
 ## Option reference
 
 The graph searches share `:project`, `:expand?`, `:decode-edge`, `:visit-key`,
-and `:extensions`. DFS and simple-paths also accept `:emit :exit`; DFS and
-post-order accept `:fold`; best-first accepts `:priority`. Propagation shares
+and `:extensions`. All searches and `propagate` accept the boolean
+`:events?` option; only `postorder` accepts `:fold`, and best-first accepts
+`:priority`. Propagation shares
 only `:project`, `:expand?`, and `:decode-edge`, with required `:bottom` and
-`:join`, and accepts `:emit :events`.
+`:join`.
 
-Invalid `:emit` values on operations with selectable output, invalid
-propagation output, folds with `:visit-key nil`, and DFS folds with entry-only
-output throw `ExceptionInfo` when called. `postorder` defaults to `:emit :exit`
-and also accepts `:emit :events`. Unused options and `:fold` on operations
-without folding are ignored. Traversal callbacks remain lazy; data and
-callback contracts are the caller's responsibility, not validated.
+`:events?` must be a boolean, and the old `:emit` option is rejected.
+For `dfs` and `simple-paths`, `:visit-order` accepts `:preorder` (the default) or
+`:postorder`; it selects the order of ordinary visit results, while event
+streams always preserve traversal chronology. Invalid orders throw
+`ExceptionInfo`, even with events enabled. `postorder` always uses post-order;
+without a fold its ordinary results equal `dfs` with `:visit-order :postorder`.
+Post-order folds require a non-nil `:visit-key`. DFS rejects `:fold`; other
+operations without folding ignore it. Unused options are ignored.
+Traversal callbacks remain lazy; fold maps and their callbacks are checked
+when called, but other data and callback contracts are the caller's responsibility.
 
 ## Benchmarks
 

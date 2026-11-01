@@ -2,8 +2,8 @@
 ;;   clojure -M:bench
 ;;   clojure -M:bench --compare [--baseline origin/main]
 ;; Options: --runs N --warmup N --samples N --workload NAME
-;; Workloads: dfs-enter dfs-exit bfs-enter best-first postorder-fold
-;;            simple-paths propagate
+;; Workloads: dfs-enter postorder bfs-enter best-first postorder-fold
+;;            postorder-fold-deep best-first-route-key simple-paths propagate
 
 (ns state-space.bench
   "Benchmark public APIs, or compare the working tree with a Git ref."
@@ -19,6 +19,15 @@
 
 (def ^:private node-count 131071)
 (def ^:private path-node-count 20)
+(def ^:private deep-fold-depth 50000)
+(def ^:private route-key-depth 12)
+
+(defn- diamond-successors [state goal]
+  (cond
+    (= state goal) []
+    (zero? (mod state 3)) [(inc state) (+ state 2)]
+    (= 1 (mod state 3)) [(+ state 2)]
+    :else [(inc state)]))
 
 (def ^:private graph
   (into {}
@@ -48,9 +57,9 @@
   [{:name "dfs-enter" :label "DFS :enter, balanced tree"
     :expected node-count
     :run #(count (search/dfs graph [0]))}
-   {:name "dfs-exit" :label "DFS :exit, balanced tree"
+   {:name "postorder" :label "Post-order, balanced tree"
     :expected node-count
-    :run #(count (search/dfs graph [0] {:emit :exit}))}
+    :run #(count (search/postorder graph [0]))}
    {:name "bfs-enter" :label "BFS :enter, balanced tree"
     :expected node-count
     :run #(count (search/bfs graph [0]))}
@@ -63,6 +72,29 @@
    {:name "postorder-fold" :label "Postorder fold, balanced tree"
     :expected node-count
     :run #(count (search/postorder graph [0] {:fold tree-fold}))}
+   {:name "postorder-fold-deep"
+    :label (format "Postorder fold, deep chain (%d states)" (inc deep-fold-depth))
+    :expected (inc deep-fold-depth)
+    :run #(->> (search/postorder
+                (fn [state]
+                  (when (< state deep-fold-depth) [(inc state)]))
+                [0]
+                {:fold tree-fold})
+                last
+              :value)}
+   {:name "best-first-route-key"
+    :label (format "Best-first with route identity (%d diamond stages)"
+                   route-key-depth)
+    :expected (bit-shift-left 1 route-key-depth)
+    :run #(count
+           (filter (fn [visit]
+                     (= (* 3 route-key-depth) (:state visit)))
+                   (search/best-first
+                    (fn [state]
+                      (diamond-successors state (* 3 route-key-depth)))
+                    [0]
+                    {:visit-key :path
+                     :extensions [search/path-extension]})))}
    {:name "simple-paths" :label (format "Simple paths, dense DAG (%d states)"
                                         path-node-count)
     :expected (bit-shift-left 1 (dec path-node-count))
@@ -332,8 +364,9 @@
   (println "Run:       clojure -M:bench")
   (println "Compare:   clojure -M:bench --compare [--baseline origin/main]")
   (println "Options:   --runs N --warmup N --samples N")
-  (println "Workloads: dfs-enter dfs-exit bfs-enter best-first")
-  (println "           postorder-fold simple-paths propagate"))
+  (println "Workloads: dfs-enter postorder bfs-enter best-first")
+  (println "           postorder-fold postorder-fold-deep")
+  (println "           best-first-route-key simple-paths propagate"))
 
 (defn -main [& args]
   (let [{:keys [mode] :as options} (parse-options args)]
