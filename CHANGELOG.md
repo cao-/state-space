@@ -3,7 +3,7 @@
 Notable changes to State-space. Earlier releases are described in the
 [GitHub release notes](https://github.com/cao-/state-space/releases).
 
-## Unreleased
+## 0.6.0 (2026-11-11)
 
 The public API was redesigned around three rules: a function has one kind of
 result, each thing is said in one way, and a mistake fails where it is made.

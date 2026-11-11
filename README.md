@@ -43,13 +43,14 @@ Add the library to your `deps.edn`:
 
 ```clojure
 {:deps
- {org.clojars.cao/state-space {:mvn/version "0.5.0"}}}
+ {org.clojars.cao/state-space {:mvn/version "0.6.0"}}}
 ```
 
-This README describes the source in this repository, which is ahead of the
-latest release; [CHANGELOG.md](CHANGELOG.md) lists the differences. To use the
-source directly, depend on `{:local/root "../state-space"}` or a Git
-coordinate instead. The documents attached to a release describe that release.
+This README describes the source in this repository. Between releases it can
+be ahead of the published version; [CHANGELOG.md](CHANGELOG.md) lists the
+differences, and the documents attached to a release describe that release.
+To use the source directly, depend on `{:local/root "../state-space"}` or a
+Git coordinate instead.
 
 The library has no dependencies besides Clojure. It is tested with Clojure
 1.12 on Java 21 and 25.
