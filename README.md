@@ -30,7 +30,7 @@ a prefix, or collecting results is ordinary sequence code:
 - The [State-space guide (PDF)](https://github.com/cao-/state-space/releases/latest/download/state-space.pdf)
   explains the algorithms, their guarantees, and the implementation.
 - The [Worked examples (PDF)](https://github.com/cao-/state-space/releases/latest/download/worked-examples.pdf)
-  solve about fifty problems with the library.
+  solve more than fifty problems with the library.
 - Docstrings are the reference: start with `(doc state-space.core)`.
 
 Both PDFs are built from [state-space.tex](state-space.tex) and

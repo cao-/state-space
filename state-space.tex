@@ -80,6 +80,13 @@ distinguishes those search positions without custom callbacks.
 Add route context, such as a~path or distance, when it is needed; extensions
 and custom visit keys are not prerequisites for using the library.
 
+Some well-known algorithms are compositions of these operations rather than
+operations of their own. Iterative deepening repeats a~depth-limited
+\code{dfs}, bidirectional search advances two \code{bfs} sequences until
+they meet, and maximum flow runs a~\code{bfs} inside each step of
+\code{iterate}. The worked examples build each of them from the searches
+described here.
+
 Search results are ordinary sequences: select goals with \code{filter} or
 \code{some}, take a~prefix with \code{take}, or collect results with
 \code{into}. A~fixed sequence of values or a~flat first-match lookup can
