@@ -41,7 +41,7 @@
              [from (vec (filter (fn [_] (zero? (.nextInt ^java.util.Random random 3)))
                                 nodes))])))
 
-(deftest route-identity-enumerates-ranked-alternatives
+(deftest path-deduplication-enumerates-ranked-alternatives
   (let [random (java.util.Random. 510)]
     (dotimes [_ 25]
       (let [graph (into {} (for [from (range 6)]
@@ -52,10 +52,9 @@
             arrivals (filter #(= 5 (:state %))
                              (ss/best-first
                               graph [0]
-                              {:decode-edge (fn [[state weight]]
-                                              {:state state :weight weight})
-                               :visit-key :path
-                               :extensions [ss/path-extension]}))]
+                              {:decode-edge [:state :weight]
+                               :dedupe :path
+                               :extensions [ss/path]}))]
         (is (= expected (map :distance arrivals)) (str "Ranked routes in " graph))
         (is (= (take 3 expected) (map :distance (take 3 arrivals))))
         (is (= (set (map (juxt :path :cost) (simple-routes graph 0 5)))
@@ -82,8 +81,8 @@
                     (when (< depth budget) (graph state)))
                   [:start]
                   {:project identity
-                   :decode-edge (fn [[state weight]] {:state state :weight weight})
-                   :extensions [ss/depth-extension ss/path-extension]
+                   :decode-edge [:state :weight]
+                   :extensions [ss/depth ss/path]
                    :visit-key (juxt :state :depth)}))]
     (doseq [budget (range 5)]
       (let [goal (first (filter #(= :goal (:state %)) (search budget)))]
@@ -114,8 +113,8 @@
                   (filter #(= 4 (:state %))
                           (ss/best-first
                            graph [0]
-                           {:decode-edge (fn [[state weight]] {:state state :weight weight})
-                            :extensions [bottleneck ss/path-extension]
+                           {:decode-edge [:state :weight]
+                            :extensions [bottleneck ss/path]
                             :priority #(- (:capacity %))})))]
         (is (= expected (:capacity goal)) (str "Widest route in " graph))
         (when goal
@@ -139,7 +138,7 @@
                                 :weight (get-in costs [row column])
                                 :column column}))
                            [[0 #{}]]
-                           {:decode-edge identity :extensions [ss/trail-extension]})))
+                           {:decode-edge identity :extensions [ss/trail]})))
             assignment (mapv :column (rest (:trail goal)))]
         (is (= expected (:distance goal)) (str "Assignment costs " costs))
         (is (= n (count assignment) (count (set assignment))))
@@ -158,10 +157,11 @@
                                                                        (graph from)))))
                                              (partition 2 1 (cons 0 order))))))
             exhaustive (filter #(= n (count (:path %)))
-                               (ss/simple-paths
+                               (ss/dfs
                                 graph [0]
                                 {:decode-edge identity
-                                 :extensions [ss/path-extension ss/distance-extension]}))
+                                 :dedupe :path
+                                 :extensions [ss/path ss/distance]}))
             goal (first
                   (filter #(= n (count (first (:state %))))
                           (ss/best-first
@@ -170,7 +170,7 @@
                                    :when (not (contains? visited to))]
                                {:state [(conj visited to) to] :weight weight}))
                            [[#{0} 0]]
-                           {:decode-edge identity :extensions [ss/path-extension]})))
+                           {:decode-edge identity :extensions [ss/path]})))
             route (mapv second (:path goal))]
         (is (= expected (apply min (map :distance exhaustive)) (:distance goal)))
         (is (= (set (range n)) (set route)))
@@ -200,8 +200,8 @@
         space (fn [n] (swap! expanded conj n) [(* 2 n) (inc (* 2 n))])
         visits (mapcat (fn [limit]
                          (ss/dfs space [1]
-                                 {:visit-key nil
-                                  :extensions [ss/depth-extension ss/path-extension]
+                                 {:dedupe :none
+                                  :extensions [ss/depth ss/path]
                                   :expand? #(< (:depth %) limit)}))
                        (range 5))]
     (is (empty? @expanded))
@@ -211,7 +211,7 @@
       (is (= (:depth goal)
              (:depth (first (filter #(= 13 (:state %))
                                     (ss/bfs (fn [n] [(* 2 n) (inc (* 2 n))]) [1]
-                                            {:extensions [ss/depth-extension]}))))))
+                                            {:extensions [ss/depth]}))))))
       (is (every? #(< % 8) @expanded)))))
 
 (defn- matrix-chain-cost [dimensions]
@@ -229,7 +229,7 @@
                       ((if (= :range (first (:state child))) + min)
                        cost (:value child)))}]
     (:value (last (ss/postorder space [[:range 0 (dec (count dimensions))]]
-                               {:fold fold})))))
+                                {:fold fold})))))
 
 (defn- recursive-matrix-cost [dimensions i j]
   (if (= (inc i) j)
@@ -271,9 +271,9 @@
   (let [random (java.util.Random. 514)]
     (dotimes [_ 25]
       (let [jobs (vec (sort-by first
-                              (repeatedly 6 #(let [start (.nextInt random 9)]
-                                               [start (+ start 1 (.nextInt random 4))
-                                                (.nextInt random 12)]))))
+                               (repeatedly 6 #(let [start (.nextInt random 9)]
+                                                [start (+ start 1 (.nextInt random 4))
+                                                 (.nextInt random 12)]))))
             expected (apply max
                             (for [mask (range (bit-shift-left 1 (count jobs)))
                                   :let [selected (keep-indexed #(when (bit-test mask %1) %2) jobs)]
@@ -321,17 +321,17 @@
 (defn- low-link-bridges [graph]
   (let [visits (ss/postorder
                 graph (sort (keys graph))
-                {:extensions [ss/depth-extension ss/path-extension]
+                {:extensions [ss/depth ss/path]
                  :fold
                  {:init (fn [{:keys [depth path]}]
                           {:low depth :parent (when (> (count path) 1)
-                                               (nth path (- (count path) 2)))})
+                                                (nth path (- (count path) 2)))})
                   :step (fn [{:keys [parent] :as acc} child]
-                          (if (and (:back-edge child) (= parent (:state child)))
+                          (if (and (:back-edge? child) (= parent (:state child)))
                             acc
-                            (update acc :low min (if (:back-edge child)
-                                                  (:depth child)
-                                                  (:value child)))))
+                            (update acc :low min (if (:back-edge? child)
+                                                   (:depth child)
+                                                   (:value child)))))
                   :finish :low}})]
     (set (for [{:keys [depth path value]} visits
                :when (and (pos? depth) (= depth value))]
@@ -363,9 +363,9 @@
                (if (contains? assigned node)
                  result
                  (let [component (set (map :state
-                                          (ss/dfs #(remove (fn [x] (contains? assigned x))
-                                                           (transpose %))
-                                                  [node])))]
+                                           (ss/dfs #(remove (fn [x] (contains? assigned x))
+                                                            (transpose %))
+                                                   [node])))]
                    (-> result
                        (update :assigned into component)
                        (update :components conj component)))))
@@ -375,7 +375,7 @@
   ;; Two passes avoid exposing mutable Tarjan stack state through callbacks.
   (let [random (java.util.Random. 516)]
     (doseq [graph (cons {nil [false] false [nil :leaf]}
-                       (repeatedly 40 #(random-graph random (range 5))))]
+                        (repeatedly 40 #(random-graph random (range 5))))]
       (let [nodes (set (concat (keys graph) (mapcat val graph)))
             closure (into {} (for [node nodes] [node (reachable graph node #{})]))
             expected (set (for [node nodes]
@@ -402,8 +402,7 @@
                            (fn [{:keys [state value]}]
                              (mapv #(hash-map :state % :value (conj value %)) (graph state)))
                            (assoc (zipmap nodes (repeat nodes)) 0 #{0})
-                           {:project identity :decode-edge identity
-                            :bottom nodes :join set/intersection})))]
+                           {:project identity :decode-edge identity :join set/intersection})))]
         (is (= expected result) (str "Control-flow graph " graph))))))
 
 (deftest minimum-cost-propagation-allows-negative-edges-without-negative-cycles
@@ -434,6 +433,5 @@
                              (mapv (fn [[to weight]] {:state to :value (+ value weight)})
                                    (graph state)))
                            {0 0}
-                           {:project identity :decode-edge identity
-                            :bottom ##Inf :join min})))]
+                           {:project identity :decode-edge identity :join min})))]
         (is (= expected result) (str "Weighted graph " graph))))))

@@ -71,3 +71,31 @@
                            ", output " (inc output-index))))))))
         (finally
           (remove-ns (ns-name example-ns)))))))
+
+(defn- docstring-examples
+  "The indented example blocks of a docstring that display a result."
+  [docstring]
+  (->> (str/split docstring #"\r?\n[ \t]*\r?\n")
+       (filter #(re-find #"(?m)^\s*;; =>" %))))
+
+(deftest docstring-examples-match-their-displayed-results
+  (doseq [namespace '[state-space.core state-space.trace]]
+    (require namespace)
+    (let [documented (cons [namespace (:doc (meta (find-ns namespace)))]
+                           (for [[name var] (sort-by key (ns-publics namespace))]
+                             [name (:doc (meta var))]))
+          example-ns (create-ns (gensym "state-space.docstring.examples"))]
+      (try
+        (binding [*ns* example-ns]
+          (clojure.core/refer 'clojure.core)
+          (clojure.core/refer namespace))
+        (doseq [[name docstring] documented]
+          (is (string? docstring) (str namespace "/" name " has no docstring"))
+          (doseq [example (docstring-examples (str docstring))
+                  {:keys [code expected] :as result} (documentation-results example)]
+            (let [actual (evaluate-documentation-code example-ns code)]
+              (when (contains? result :expected)
+                (is (= expected actual)
+                    (str "Docstring example of " namespace "/" name))))))
+        (finally
+          (remove-ns (ns-name example-ns)))))))

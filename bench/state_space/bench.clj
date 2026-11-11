@@ -2,14 +2,17 @@
 ;;   clojure -M:bench
 ;;   clojure -M:bench --compare [--baseline origin/main]
 ;; Options: --runs N --warmup N --samples N --workload NAME
-;; Workloads: dfs-enter postorder bfs-enter best-first postorder-fold
-;;            postorder-fold-deep best-first-route-key simple-paths propagate
+;; Workloads: dfs postorder bfs best-first postorder-fold postorder-fold-deep
+;;            best-first-paths simple-paths propagate dfs-trace bfs-trace
+;; A comparison runs this file's workloads against the baseline revision, so
+;; the baseline must offer the same public API.
 
 (ns state-space.bench
   "Benchmark public APIs, or compare the working tree with a Git ref."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [state-space.core :as search])
+            [state-space.core :as search]
+            [state-space.trace :as trace])
   (:import [com.sun.management ThreadMXBean]
            [java.io File]
            [java.lang.management ManagementFactory]
@@ -54,21 +57,19 @@
    :step (fn [size child] (+ size (:value child)))})
 
 (def ^:private workloads
-  [{:name "dfs-enter" :label "DFS :enter, balanced tree"
+  [{:name "dfs" :label "DFS, balanced tree"
     :expected node-count
     :run #(count (search/dfs graph [0]))}
    {:name "postorder" :label "Post-order, balanced tree"
     :expected node-count
     :run #(count (search/postorder graph [0]))}
-   {:name "bfs-enter" :label "BFS :enter, balanced tree"
+   {:name "bfs" :label "BFS, balanced tree"
     :expected node-count
     :run #(count (search/bfs graph [0]))}
    {:name "best-first" :label "Best-first, weighted balanced tree"
     :expected node-count
-    :run #(count (search/best-first
-                  weighted-graph [0]
-                  {:decode-edge (fn [[state weight]]
-                                  {:state state :weight weight})}))}
+    :run #(count (search/best-first weighted-graph [0]
+                                    {:decode-edge [:state :weight]}))}
    {:name "postorder-fold" :label "Postorder fold, balanced tree"
     :expected node-count
     :run #(count (search/postorder graph [0] {:fold tree-fold}))}
@@ -80,10 +81,10 @@
                   (when (< state deep-fold-depth) [(inc state)]))
                 [0]
                 {:fold tree-fold})
-                last
-              :value)}
-   {:name "best-first-route-key"
-    :label (format "Best-first with route identity (%d diamond stages)"
+               last
+               :value)}
+   {:name "best-first-paths"
+    :label (format "Best-first over simple paths (%d diamond stages)"
                    route-key-depth)
     :expected (bit-shift-left 1 route-key-depth)
     :run #(count
@@ -93,17 +94,21 @@
                     (fn [state]
                       (diamond-successors state (* 3 route-key-depth)))
                     [0]
-                    {:visit-key :path
-                     :extensions [search/path-extension]})))}
+                    {:dedupe :path})))}
    {:name "simple-paths" :label (format "Simple paths, dense DAG (%d states)"
                                         path-node-count)
     :expected (bit-shift-left 1 (dec path-node-count))
-    :run #(count (search/simple-paths path-graph [0]))}
+    :run #(count (search/dfs path-graph [0] {:dedupe :path}))}
    {:name "propagate" :label "Propagate, balanced tree"
     :expected node-count
     :run #(count (:values
-                  (last (search/propagate graph {0 1}
-                                          {:bottom 0 :join max}))))}])
+                  (last (search/propagate graph {0 1} {:join max}))))}
+   {:name "dfs-trace" :label "DFS trace, balanced tree"
+    :expected (* 3 node-count)
+    :run #(count (trace/dfs graph [0]))}
+   {:name "bfs-trace" :label "BFS trace, balanced tree"
+    :expected (* 2 node-count)
+    :run #(count (trace/bfs graph [0]))}])
 
 (def ^:private allocation-bean
   (let [bean (ManagementFactory/getThreadMXBean)]
@@ -194,7 +199,7 @@
     (into {}
           (map (fn [workload]
                  [(:name workload) (measure-workload workload {:warmup warmup
-                                                                :samples samples})])
+                                                               :samples samples})])
                selected-workloads))))
 
 (defn- run-process [directory command]
@@ -269,7 +274,7 @@
 (defn- compare-revisions [{:keys [baseline runs warmup samples workload]}]
   (let [repository (str/trim (git! "." "rev-parse" "--show-toplevel"))
         baseline-commit (str/trim (git! repository "rev-parse" "--verify"
-                                         (str baseline "^{commit}")))
+                                        (str baseline "^{commit}")))
         temp-root (Files/createTempDirectory "state-space-bench-"
                                              (make-array FileAttribute 0))
         worktree (.resolve temp-root "baseline")
@@ -330,9 +335,9 @@
          options {:mode :run
                   :baseline "origin/main"
                   :runs 3
-                   :warmup (Long/parseLong (System/getProperty "bench.warmup" "10"))
-                   :samples (Long/parseLong (System/getProperty "bench.samples" "15"))
-                   :workload nil}]
+                  :warmup (Long/parseLong (System/getProperty "bench.warmup" "10"))
+                  :samples (Long/parseLong (System/getProperty "bench.samples" "15"))
+                  :workload nil}]
     (if-let [argument (first args)]
       (case argument
         "--compare" (recur (rest args) (assoc options :mode :compare))
@@ -364,9 +369,10 @@
   (println "Run:       clojure -M:bench")
   (println "Compare:   clojure -M:bench --compare [--baseline origin/main]")
   (println "Options:   --runs N --warmup N --samples N")
-  (println "Workloads: dfs-enter postorder bfs-enter best-first")
+  (println "Workloads: dfs postorder bfs best-first")
   (println "           postorder-fold postorder-fold-deep")
-  (println "           best-first-route-key simple-paths propagate"))
+  (println "           best-first-paths simple-paths propagate")
+  (println "           dfs-trace bfs-trace"))
 
 (defn -main [& args]
   (let [{:keys [mode] :as options} (parse-options args)]

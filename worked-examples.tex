@@ -75,13 +75,13 @@ a~successor. First inspect the visits returned by DFS:
 The second argument lists starting states: here there is just one,
 \code{:lobby}. Each result is a~visit map containing \code{:state}; the
 shared exit is visited only once. The vectors in \code{building} determine
-which passage is inspected first. Add \code{path-extension} to record the
-route in each visit, then select the first exit visit:
+which passage is inspected first. Add the \code{ss/path} extension to record
+the route in each visit, then select the first exit visit:
 
 \begtt \hisyntax{clojure}
 (first (filter #(= :exit (:state %))
                (ss/dfs building [:lobby]
-                           {:extensions [ss/path-extension]})))
+                       {:extensions [ss/path]})))
 ;; => {:state :exit, :path [:lobby :stairs :landing :exit]}
 \endtt
 
@@ -94,7 +94,7 @@ first, not which route is shortest. Change only the search operation to
 \begtt \hisyntax{clojure}
 (first (filter #(= :exit (:state %))
                (ss/bfs building [:lobby]
-                           {:extensions [ss/path-extension]})))
+                       {:extensions [ss/path]})))
 ;; => {:state :exit, :path [:lobby :gallery :exit]}
 \endtt
 
@@ -127,7 +127,7 @@ fewest moves:
           [[(inc x) y] [(dec x) y] [x (inc y)] [x (dec y)]]))
 
 (->> (ss/bfs grid-moves [[0 2]]
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter #(= [4 2] (:state %)))
      first
      :depth)
@@ -163,7 +163,7 @@ neighbours from the dictionary. BFS finds the shortest route:
   (filter #(one-letter-apart? word %) words))
 
 (->> (ss/bfs ladder-neighbours ["cold"]
-                 {:extensions [ss/path-extension]})
+             {:extensions [ss/path]})
      (filter #(= "warm" (:state %)))
      first
      :path)
@@ -203,7 +203,7 @@ into a~map and arrange them back into rows:
 (def distance
   (into {} (map (juxt :state :depth))
         (ss/bfs neighbours starts
-                    {:extensions [ss/depth-extension]})))
+                {:extensions [ss/depth]})))
 
 (mapv (fn [row]
         (mapv #(distance [row %]) (range (count (first grid)))))
@@ -238,7 +238,7 @@ links from visits at depth two, without excluding those pages from the result:
    :reviews []})
 
 (ss/bfs website [:home]
-        {:extensions [ss/depth-extension]
+        {:extensions [ss/depth]
          :expand? #(< (:depth %) 2)})
 ;; => ({:state :home :depth 0} {:state :about :depth 1}
 ;;     {:state :shop :depth 1} {:state :team :depth 2}
@@ -261,7 +261,7 @@ Alternatively, let the space function read the full visit with
 
 (ss/bfs website-links [:home]
         {:project identity
-         :extensions [ss/depth-extension]})
+         :extensions [ss/depth]})
 ;; => ({:state :home :depth 0} {:state :about :depth 1}
 ;;     {:state :shop :depth 1} {:state :team :depth 2}
 ;;     {:state :item :depth 2})
@@ -282,7 +282,8 @@ successors are available, as in
 from \code{:home} to \code{:museum} that visits no place more than once.
 
 \smallskip
-\noindent{\bf Solution.} Use \code{simple-paths}: unlike DFS, it keeps
+\noindent{\bf Solution.} Ask DFS to deduplicate along each path rather than
+across the whole search. With \code{:dedupe :path} it keeps
 separate routes that reach the same place, while preventing a~route from
 looping back to a~place it has already visited. The path extension records
 each route prefix:
@@ -294,8 +295,9 @@ each route prefix:
    :market [:park :museum]
    :museum []})
 
-(->> (ss/simple-paths city-map [:home]
-                          {:extensions [ss/path-extension]})
+(->> (ss/dfs city-map [:home]
+             {:dedupe :path
+              :extensions [ss/path]})
      (filter #(= :museum (:state %)))
      (map :path))
 ;; => ([:home :park :market :museum]
@@ -306,7 +308,21 @@ each route prefix:
 
 This enumeration is useful when all routes matter, rather than only the
 first route or a~shortest route. Even in a~finite graph, the number of
-simple paths can grow quickly.
+simple paths can grow quickly. The policy does not depend on the search:
+replace \code{ss/dfs} with \code{ss/bfs} to list the same routes from the
+shortest to the longest.
+
+\begtt \hisyntax{clojure}
+(->> (ss/bfs city-map [:home]
+             {:dedupe :path
+              :extensions [ss/path]})
+     (filter #(= :museum (:state %)))
+     (map :path))
+;; => ([:home :park :museum]
+;;     [:home :market :museum]
+;;     [:home :park :market :museum]
+;;     [:home :market :park :museum])
+\endtt
 
 \secc Find all walks of exactly three steps
 
@@ -316,10 +332,9 @@ and \code{:c}, with only the edges \code{:a -> :b}, \code{:b -> :a},
 steps starting at \code{:a}. A~walk may visit the same state more than once.
 
 \smallskip
-\noindent{\bf Solution.} Stop expanding visits at depth three, but keep
-states distinct by route: disable the default global \code{:visit-key}
-deduplication and record each path. Then select the visits at the required
-depth:
+\noindent{\bf Solution.} Stop expanding visits at depth three, but let
+every arrival be a~visit: turn deduplication off with \code{:dedupe :none}
+and record each path. Then select the visits at the required depth:
 
 \begtt \hisyntax{clojure}
 (def walk-graph
@@ -328,18 +343,19 @@ depth:
    :c [:a]})
 
 (->> (ss/bfs walk-graph [:a]
-                 {:visit-key nil
-                  :expand? #(< (:depth %) 3)
-                  :extensions [ss/depth-extension
-                               ss/path-extension]})
+             {:dedupe :none
+              :expand? #(< (:depth %) 3)
+              :extensions [ss/depth ss/path]})
      (filter #(= 3 (:depth %)))
      (map :path)
      set)
 ;; => #{[:a :b :a :b] [:a :b :c :a]}
 \endtt
 
-This differs from \code{simple-paths}: here revisiting a~state is allowed,
+This differs from \code{:dedupe :path}: here revisiting a~state is allowed,
 because the question is about walks of a~fixed length, not cycle-free routes.
+Without deduplication a~search on a~cyclic graph does not end by itself;
+the depth limit is what makes this one finite.
 
 \secc Check whether a~graph is bipartite
 
@@ -364,7 +380,7 @@ disconnected triangle cannot be missed:
           (into {} (map (fn [{:keys [state depth]}]
                           [state (mod depth 2)]))
                 (ss/bfs graph [root]
-                            {:extensions [ss/depth-extension]}))]
+                        {:extensions [ss/depth]}))]
       (if (some (fn [[node colour]]
                   (some #(= colour (component %)) (graph node)))
                 component)
@@ -403,7 +419,7 @@ the index in the state tells us when all decisions have been made:
     [[(inc i) chosen]
      [(inc i) (conj chosen (items i))]]))
 
-(->> (ss/dfs subset-decisions [[0 []]] {:visit-key nil})
+(->> (ss/dfs subset-decisions [[0 []]] {:dedupe :none})
      (map :state)
      (filter #(= (count items) (first %)))
      (map second))
@@ -414,7 +430,7 @@ the index in the state tells us when all decisions have been made:
 \endtt
 
 Each partial choice occurs only once in this tree, so
-\code{:visit-key nil} avoids keeping an unnecessary visited set.
+\code{:dedupe :none} avoids keeping an unnecessary visited set.
 
 \secc Place eight queens without conflicts
 
@@ -445,7 +461,7 @@ then explores only safe partial boards:
       (conj placed column))))
 
 (count (filter #(= 8 (count (:state %)))
-               (ss/dfs queen-placements [[]] {:visit-key nil})))
+               (ss/dfs queen-placements [[]] {:dedupe :none})))
 ;; => 92
 \endtt
 
@@ -466,7 +482,7 @@ fewest subtractions, reported by the depth extension:
     (- remaining (* root root))))
 
 (->> (ss/bfs square-subtractions [12]
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter #(zero? (:state %)))
      first
      :depth)
@@ -497,7 +513,7 @@ knight moves from a~square, then use BFS because every move has equal cost.
     next))
 
 (->> (ss/bfs knight-moves [[0 0]]
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter #(= [7 7] (:state %)))
      first
      :depth)
@@ -527,7 +543,7 @@ with the fewest actions:
      [(+ a pour-ba) (- b pour-ba)]]))
 
 (->> (ss/bfs jug-moves [[0 0]]
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter (fn [{[_ b] :state}] (= 4 b)))
      first
      :depth)
@@ -571,7 +587,7 @@ when both banks remain safe. BFS finds the minimum number of crossings:
       next)))
 
 (->> (ss/bfs crossings [[3 3 0]]
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter #(= [0 0 1] (:state %)))
      first
      :depth)
@@ -611,7 +627,7 @@ turns:
     next-code))
 
 (->> (ss/bfs lock-turns ["0000"]
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter #(= "0202" (:state %)))
      first
      :depth)
@@ -649,7 +665,7 @@ blank with each adjacent position. BFS finds a~shortest solution:
              (+ (* r 3) c) 0))))
 
 (->> (ss/bfs slide-blank [[4 1 3 0 2 5]]
-                 {:extensions [ss/path-extension]})
+             {:extensions [ss/path]})
      (filter #(= [1 2 3 4 5 0] (:state %)))
      first
      :path)
@@ -710,7 +726,7 @@ BFS searches these joint configurations by number of player moves:
     [next-player next-box]))
 
 (->> (ss/bfs sokoban-moves [[[1 1] [2 2]]]
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter #(= [2 4] (second (:state %))))
      first
      :depth)
@@ -749,8 +765,7 @@ undoes part of the initial arrangement:
 
 (let [plan (first (filter #(= #{[:c :b :a]} (:state %))
                           (ss/bfs block-moves [#{[:a :c] [:b]}]
-                                      {:extensions [ss/depth-extension
-                                                    ss/path-extension]})))]
+                                  {:extensions [ss/depth ss/path]})))]
   {:depth (:depth plan)
    :path (mapv #(vec (sort-by first %)) (:path plan))})
 ;; => {:depth 3, :path [[[:a :c] [:b]] [[:a] [:b] [:c]]
@@ -793,7 +808,7 @@ from each possible node:
        (range (count graph))))
 
 (->> (ss/bfs visit-next starts
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter #(= all-nodes (second (:state %))))
      first
      :depth)
@@ -847,7 +862,7 @@ in fuel or samples:
   {:position base :fuel capacity :collected #{}})
 
 (->> (ss/bfs rover-moves [initial-rover]
-                 {:extensions [ss/depth-extension]})
+             {:extensions [ss/depth]})
      (filter #(and (= base (get-in % [:state :position]))
                    (= #{:amber :cobalt}
                       (get-in % [:state :collected]))))
@@ -912,8 +927,7 @@ shortest trace when the waiting condition is broken:
 (defn violation [wait?]
   (first (filter #(= [3 3] (get-in % [:state :pc]))
                  (ss/bfs (process-steps wait?) [initial-system]
-                         {:extensions [ss/depth-extension
-                                       ss/path-extension]}))))
+                         {:extensions [ss/depth ss/path]}))))
 
 (let [counterexample (violation false)]
   [(nil? (violation true))
@@ -943,8 +957,9 @@ are no other trips. Which route from \code{:home} to \code{:museum} takes
 the least time, and what is its total cost?
 
 \smallskip
-\noindent{\bf Solution.} Each edge stores its travel time. Decode an edge
-into a~transition containing both its destination and weight; best-first
+\noindent{\bf Solution.} Each edge is a~pair of a~destination and a~travel
+time. Naming those two fields with \code{:decode-edge [:state :weight]}
+turns each pair into a~transition with its destination and weight; best-first
 uses the accumulated distance to return the least-cost route:
 
 \begtt \hisyntax{clojure}
@@ -956,9 +971,8 @@ uses the accumulated distance to return the least-cost route:
    :museum []})
 
 (->> (ss/best-first travel-times [:home]
-                        {:decode-edge (fn [[state weight]]
-                                        {:state state :weight weight})
-                         :extensions [ss/path-extension]})
+                    {:decode-edge [:state :weight]
+                     :extensions [ss/path]})
      (filter #(= :museum (:state %)))
      first)
 ;; => {:state :museum
@@ -970,6 +984,38 @@ edges. Its default distance priority is
 \ulink[https://en.wikipedia.org/wiki/Dijkstra's_algorithm]{Dijkstra's algorithm}
 when edge weights are non-negative.
 
+\secc Offer the three best routes
+
+\noindent{\bf Problem.} In the same travel network, a~planner wants to offer
+alternatives. List the three routes from \code{:home} to \code{:museum}
+that take the least time, with their total times. A~route may not pass
+through a~place twice.
+
+\smallskip
+\noindent{\bf Solution.} The search above reports each place once, on its
+cheapest arrival, so it yields a~single route to the museum. Ask best-first
+to deduplicate along each path instead. Every cycle-free route is then
+a~visit of its own, and visits still come in order of cost, so the museum's
+visits list its routes from the cheapest:
+
+\begtt \hisyntax{clojure}
+(->> (ss/best-first travel-times [:home]
+                    {:decode-edge [:state :weight]
+                     :dedupe :path
+                     :extensions [ss/path]})
+     (filter #(= :museum (:state %)))
+     (take 3)
+     (mapv (juxt :distance :path)))
+;; => [[6 [:home :park :village :hill :museum]]
+;;     [8 [:home :village :hill :museum]]
+;;     [9 [:home :park :museum]]]
+\endtt
+
+The search is lazy, so taking three routes explores only as far as the
+third arrival at the museum. Another route also takes nine hours, by way of
+the park and the village; routes of equal cost come in the order the search
+found them. A~network can have very many cycle-free routes, which is why
+this ranking is consumed a~few at a~time rather than collected.
 \secc Keep the details of each leg
 
 \noindent{\bf Problem.} A~travel network has these directed trips:
@@ -983,8 +1029,8 @@ report each leg's mode and time as well as the total time.
 
 \smallskip
 \noindent{\bf Solution.} Give each edge its destination, time, and mode.
-Decode these into transition maps and use \code{trail-extension} to retain
-the full transitions along the selected route:
+Name the three fields to decode edges into transition maps, and use
+\code{ss/trail} to retain the full transitions along the selected route:
 
 \begtt \hisyntax{clojure}
 (def labelled-travel
@@ -999,11 +1045,8 @@ the full transitions along the selected route:
    :museum []})
 
 (->> (ss/best-first labelled-travel [:home]
-                        {:decode-edge (fn [[state weight mode]]
-                                        {:state state
-                                         :weight weight
-                                         :mode mode})
-                         :extensions [ss/trail-extension]})
+                    {:decode-edge [:state :weight :mode]
+                     :extensions [ss/trail]})
      (filter #(= :museum (:state %)))
      first)
 ;; => {:state :museum
@@ -1048,8 +1091,7 @@ questions of the same sequence:
 (def charger-search
   (ss/best-first charging-roads
                  [:home]
-                 {:decode-edge (fn [[place minutes]]
-                                 {:state place :weight minutes})}))
+                 {:decode-edge [:state :weight]}))
 
 (def nearest
   (first (filter (comp chargers :state) charger-search)))
@@ -1096,7 +1138,8 @@ they are in the same city.
 successor is one pair of simultaneous moves, and its cost is the longer of
 the two road times. Dijkstra search minimizes the sum of these per-turn
 durations. This models the joint state directly rather than searching for
-each traveler independently:
+each traveler independently. The successor function builds transition maps
+itself, so \code{:decode-edge identity} passes them on unchanged:
 
 \begtt \hisyntax{clojure}
 (def meeting-roads
@@ -1114,8 +1157,8 @@ each traveler independently:
      :weight (max time-a time-b)}))
 
 (->> (ss/best-first simultaneous-moves
-                        [[:west :east]]
-                        {:decode-edge identity})
+                    [[:west :east]]
+                    {:decode-edge identity})
      (filter (fn [{[city-a city-b] :state}]
                (= city-a city-b)))
      first
@@ -1210,7 +1253,9 @@ repeatedly chooses the lightest edge leaving the already reached towns.
 Give each visit the weight of the
 edge that joins it, and use that value as best-first's priority. This is
 not Dijkstra's algorithm: the priority is the joining edge, not the
-cumulative distance from the start. The custom extension's \code{:start}
+cumulative distance from the start, and with a~custom \code{:priority} the
+search adds no \code{:distance} to its visits. The custom extension's
+\code{:start}
 initializes the root's priority; \code{:next} reads the parent and decoded
 transition to record the selected road. Both return fields to add to the
 visit:
@@ -1232,9 +1277,9 @@ visit:
                    (:weight transition)]})})
 
 (let [tree (ss/best-first roads [:a]
-                              {:decode-edge identity
-                               :extensions [joining-edge]
-                               :priority :joining-edge})]
+                          {:decode-edge identity
+                           :extensions [joining-edge]
+                           :priority :joining-edge})]
   [(mapv :road (rest tree))
    (transduce (map :joining-edge) + tree)])
 ;; => [[[:a :b 1] [:b :c 2] [:c :d 1]] 4]
@@ -1274,15 +1319,15 @@ the next transition's climb:
     {:state [next-row next-col]
      :climb (abs (- there here))}))
 
-(def effort-extension
+(def effort
   (ss/accumulate :effort (constantly 0)
-                     (fn [effort transition]
-                       (max effort (:climb transition)))))
+                 (fn [effort transition]
+                   (max effort (:climb transition)))))
 
 (->> (ss/best-first grid-climbs [[0 0]]
-                        {:decode-edge identity
-                         :extensions [effort-extension ss/path-extension]
-                         :priority :effort})
+                    {:decode-edge identity
+                     :extensions [effort ss/path]
+                     :priority :effort})
      (filter #(= [2 2] (:state %)))
      first)
 ;; => {:state [2 2], :effort 2,
@@ -1302,8 +1347,9 @@ respectively. There are no other routes. The estimated remaining times are
 0 from the goal. Find the least-time route from home to the goal.
 
 \smallskip
-\noindent{\bf Solution.} Best-first can prioritize each visit by the time
-already travelled plus the estimated time remaining. This is
+\noindent{\bf Solution.} Given a~\code{:heuristic}, best-first prioritizes
+each visit by the time already travelled plus the estimated time remaining.
+This is
 \ulink[https://en.wikipedia.org/wiki/A*_search_algorithm]{A* search}; the
 estimates here are consistent, so the first goal selected for output has minimum travel
 time:
@@ -1319,13 +1365,9 @@ time:
   {:home 3 :hill 4 :river 2 :market 2 :goal 0})
 
 (->> (ss/best-first delivery-routes [:home]
-                        {:decode-edge (fn [[state weight]]
-                                        {:state state :weight weight})
-                         :extensions [ss/path-extension
-                                      ss/distance-extension]
-                         :priority (fn [{:keys [state distance]}]
-                                     (+ distance
-                                        (remaining-time state)))})
+                    {:decode-edge [:state :weight]
+                     :extensions [ss/path]
+                     :heuristic (comp remaining-time :state)})
      (filter #(= :goal (:state %)))
      first)
 ;; => {:state :goal, :path [:home :river :goal], :distance 4}
@@ -1336,9 +1378,8 @@ cost. For this once-per-state best-first search, use a~consistent estimate
 that is zero at the goal: along each edge, the estimate at its source must
 not exceed the edge's time plus the destination's estimate. For example,
 home's estimate of 3 is no greater than the 2 hours to the river plus its
-estimate of 2. The explicit \code{distance-extension} keeps calculating
-travel time when a~custom \code{:priority} replaces the default distance
-priority.
+estimate of 2. The heuristic receives the whole visit, so it could also
+read route context; here the state is enough.
 
 \sec Routes with context and constraints
 
@@ -1375,9 +1416,8 @@ accumulated Dijkstra distance is the arrival time:
     [to (- arrives distance)]))
 
 (->> (ss/best-first catchable-trips [:home]
-                        {:project identity
-                         :decode-edge (fn [[state weight]]
-                                        {:state state :weight weight})})
+                    {:project identity
+                     :decode-edge [:state :weight]})
      (filter #(= :museum (:state %)))
      first
      :distance)
@@ -1472,10 +1512,10 @@ distinct automaton states at the same graph node separate:
     {:state [to next-phase] :label label}))
 
 (let [route (->> (ss/bfs matching-edges [[:start :need-a]]
-                             {:decode-edge identity
-                              :extensions [ss/trail-extension]})
-                (filter #(= [:target :accept] (:state %)))
-                first)]
+                         {:decode-edge identity
+                          :extensions [ss/trail]})
+                 (filter #(= [:target :accept] (:state %)))
+                 first)]
   {:route (mapv (comp first :state) (:trail route))
    :labels (mapv :label (rest (:trail route)))})
 ;; => {:route [:start :middle :target], :labels ["a" "b"]}
@@ -1484,8 +1524,13 @@ distinct automaton states at the same graph node separate:
 \sec Observing traversal progress
 
 These optional tracing problems revisit DFS, simple paths, and weighted
-search after their ordinary uses. Events expose progress; they do not
-replace the result computations in the preceding examples.
+search after their ordinary uses. The \code{state-space.trace} namespace
+offers each search as a~stream of events that expose its progress; events do
+not replace the result computations in the preceding examples.
+
+\begtt \hisyntax{clojure}
+(require '[state-space.trace :as trace])
+\endtt
 
 \secc Log the start and finish of each folder scan
 
@@ -1500,9 +1545,9 @@ list the folders in the order their scans finish.
 
 \smallskip
 \noindent{\bf Solution.} Represent each folder as a~state and its immediate
-subfolders as successors. Ask DFS for lifecycle events: \code{:enter}
-marks the start of a~folder's scan, and \code{:exit} marks its finish.
-Even a~folder with no subfolders has both events:
+subfolders as successors. Ask for the trace of DFS: an \code{:enter} event
+marks the start of a~folder's scan, and an \code{:exit} event marks its
+finish. Even a~folder with no subfolders has both events:
 
 \begtt \hisyntax{clojure}
 (def project-folders
@@ -1513,23 +1558,24 @@ Even a~folder with no subfolders has both events:
    :tests []})
 
 (def scan-events
-  (ss/dfs project-folders [:project] {:events? true}))
+  (trace/dfs project-folders [:project]))
 
-(mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
-      (filter #(= :visit (:event %)) scan-events))
+(mapv (fn [{:keys [event visit]}] [(:state visit) event])
+      (filter #(#{:enter :exit} (:event %)) scan-events))
 ;; => [[:project :enter] [:src :enter]
 ;;     [:parser :enter] [:parser :exit] [:lexer :enter] [:lexer :exit]
 ;;     [:src :exit] [:tests :enter] [:tests :exit] [:project :exit]]
 \endtt
 
-The \code{:src} scan finishes only after both \code{:parser} and
-\code{:lexer}; the \code{:project} scan finishes last. Select the finish
-events to obtain the requested completion order:
+The trace also holds a~\code{:start} event for the root and an \code{:edge}
+event for each subfolder considered; the filter keeps the two kinds that
+describe a~scan. The \code{:src} scan finishes only after both
+\code{:parser} and \code{:lexer}; the \code{:project} scan finishes last.
+Select the finish events to obtain the requested completion order:
 
 \begtt \hisyntax{clojure}
 (->> scan-events
-     (filter #(= :visit (:event %)))
-     (filter #(= :exit (:phase %)))
+     (filter #(= :exit (:event %)))
      (mapv #(get-in % [:visit :state])))
 ;; => [:parser :lexer :src :tests :project]
 \endtt
@@ -1553,10 +1599,9 @@ museum by way of the park and by way of the market must count as separate
 route prefixes.
 
 \smallskip
-\noindent{\bf Solution.} Use \code{simple-paths} with lifecycle output and
-record the route with \code{path-extension}. Each occurrence of a~place
-has events for its own route. The road from the museum back home is rejected
-because home is already on that route:
+\noindent{\bf Solution.} Trace DFS with \code{:dedupe :path} and
+record the route with the path extension. Each occurrence of a~place
+has events for its own route:
 
 \begtt \hisyntax{clojure}
 (def route-prefix-map
@@ -1565,10 +1610,12 @@ because home is already on that route:
    :market [:museum]
    :museum [:home]})
 
-(mapv (fn [{:keys [phase visit]}] [(:path visit) phase])
-      (filter #(= :visit (:event %))
-      (ss/simple-paths route-prefix-map [:home]
-                       {:events? true :extensions [ss/path-extension]})))
+(def route-events
+  (trace/dfs route-prefix-map [:home]
+             {:dedupe :path :extensions [ss/path]}))
+
+(mapv (fn [{:keys [event visit]}] [(:path visit) event])
+      (filter #(#{:enter :exit} (:event %)) route-events))
 ;; => [[[:home] :enter]
 ;;     [[:home :park] :enter]
 ;;     [[:home :park :museum] :enter] [[:home :park :museum] :exit]
@@ -1578,38 +1625,48 @@ because home is already on that route:
 ;;     [[:home :market] :exit] [[:home] :exit]]
 \endtt
 
+The road from the museum back home is never followed, because home is
+already on that route. The trace records each such decision as a~rejected
+edge with its reason:
+
+\begtt \hisyntax{clojure}
+(mapv (juxt (comp :path :visit) :reason)
+      (filter :reason route-events))
+;; => [[[:home :park :museum :home] :on-path]
+;;     [[:home :market :museum :home] :on-path]]
+\endtt
+
 An exit means every allowed continuation of this particular prefix has
-been handled. Request post-order visits to get the finish order directly,
-without event envelopes:
+been handled. Ask \code{postorder} for the finish order directly,
+without events:
 
 \begtt \hisyntax{clojure}
 (mapv :path
-      (ss/simple-paths route-prefix-map [:home]
-                       {:visit-order :postorder
-                        :extensions [ss/path-extension]}))
+      (ss/postorder route-prefix-map [:home]
+                    {:dedupe :path :extensions [ss/path]}))
 ;; => [[:home :park :museum] [:home :park]
 ;;     [:home :market :museum] [:home :market] [:home]]
 \endtt
 
-Ordinary DFS would explore the museum only on its first arrival, skipping
-its occurrence through the market. Simple-path traversal instead gives
-post-order over route occurrences, without allowing cycles within a~route.
+With the default \code{:dedupe :search}, the museum would be explored only on
+its first arrival, skipping its occurrence through the market.
+\code{:dedupe :path} instead gives post-order over route occurrences, without
+allowing cycles within a~route.
 
-\secc Trace selection and local expansion of a~route search
+\secc Trace how two searches choose a~route
 
 \noindent{\bf Problem.} A~directed road map has three locations:
 \code{:start}, \code{:via}, and \code{:goal}. From start, inspect a~road
 to goal costing 10, then a~road to via costing 1. Via has one road to goal
 costing 2; goal has no outgoing roads. Starting at start, compare BFS
-with least-cost search. For each search, log when a~location is selected
-and when all its outgoing roads have been examined. Which arrival at goal
-does each search select?
+with least-cost search. For each search, log the roads it considers and the
+locations it selects. Which arrival at goal does each search select?
 
 \smallskip
 \noindent{\bf Solution.} Decode roads into destination and weight, and
-request events from both searches. Entry means the location is selected;
-expansion means its outgoing transitions have been handled, not that every
-route from it has finished:
+trace both searches. An \code{:edge} event reports a~road being considered;
+an \code{:enter} event reports a~location being selected. Show the reason
+next to the edges a~search rejects:
 
 \begtt \hisyntax{clojure}
 (def progress-roads
@@ -1618,43 +1675,61 @@ route from it has finished:
    :goal []})
 
 (def progress-options
-  {:events? true
-   :extensions [ss/path-extension]
-   :decode-edge (fn [[state weight]] {:state state :weight weight})})
+  {:extensions [ss/path]
+   :decode-edge [:state :weight]})
 
-(mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
-      (filter #(= :visit (:event %))
-      (ss/bfs progress-roads [:start] progress-options)))
-;; => [[:start :enter] [:goal :enter] [:via :enter]
-;;     [:start :expand] [:goal :expand] [:goal :skip] [:via :expand]]
+(defn steps [events]
+  (mapv (fn [{:keys [event visit reason]}]
+          (cond-> [event (:state visit)]
+            reason (conj reason)))
+        events))
 
-(mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
-      (filter #(= :visit (:event %))
-      (ss/best-first progress-roads [:start] progress-options)))
-;; => [[:start :enter] [:start :expand] [:via :enter]
-;;     [:via :expand] [:goal :enter] [:goal :expand]]
+(steps (trace/bfs progress-roads [:start] progress-options))
+;; => [[:start :start] [:enter :start]
+;;     [:edge :goal] [:enter :goal]
+;;     [:edge :via] [:enter :via]
+;;     [:edge :goal :already-visited]]
+
+(steps (trace/best-first progress-roads [:start] progress-options))
+;; => [[:start :start] [:enter :start]
+;;     [:edge :goal] [:edge :via]
+;;     [:enter :via]
+;;     [:edge :goal]
+;;     [:enter :goal]]
 \endtt
 
-BFS accepts the direct goal arrival before exploring via; it minimizes the
-number of roads, not their cost. Best-first first queues the cost-10
-candidate, then replaces it with the cost-3 arrival through via before
-selecting goal. That discarded candidate has no entry event:
+BFS selects each location as soon as it considers the road to it, so it
+accepts the direct goal arrival before exploring via; the later road from
+via to goal is rejected. It minimizes the number of roads, not their cost.
+Best-first considers both of start's roads before selecting anything, and
+selects via first. The road from via then reaches goal more cheaply than
+the arrival that is still waiting, and takes its place. The trace names the
+displaced visit:
 
 \begtt \hisyntax{clojure}
-(mapv (fn [algorithm]
-        (:path (:visit (first (filter #(and (= :visit (:event %))
-                                            (= :goal (get-in % [:visit :state]))
-                                            (= :enter (:phase %)))
-                                      (algorithm progress-roads [:start]
-                                                 progress-options))))))
-      [ss/bfs ss/best-first])
+(->> (trace/best-first progress-roads [:start] progress-options)
+     (filter :replaced)
+     (mapv (juxt (comp :path :visit) (comp :path :replaced))))
+;; => [[[:start :via :goal] [:start :goal]]]
+\endtt
+
+The direct arrival was accepted, yet never selected. The selected arrivals
+are the \code{:enter} events, which are also the visits each search returns:
+
+\begtt \hisyntax{clojure}
+(mapv (fn [traced]
+        (->> (traced progress-roads [:start] progress-options)
+             (filter #(and (= :enter (:event %))
+                           (= :goal (get-in % [:visit :state]))))
+             first
+             :visit
+             :path))
+      [trace/bfs trace/best-first])
 ;; => [[:start :goal] [:start :via :goal]]
 \endtt
 
-BFS's successor chunk accepts the goal and via visits before reporting
-start's expansion. Best-first instead examines all of start's roads and updates pending
-candidates before selecting via. Neither expansion event is a~DFS return, and
-filtering these events does not give post-order.
+Neither of these traces has \code{:exit} events: only a~depth-first search
+returns to a~location after exploring everything below it.
 
 \sec Computing after successors
 
@@ -1710,11 +1785,11 @@ visit's \code{:value}; count it when displaying the answer:
 
 (mapv (juxt :state (comp count :value))
       (ss/postorder {:app [:compile :docs]
-                           :compile [:parse]
-                           :docs [:parse]
-                           :parse []}
-                          [:app]
-                          {:fold task-count}))
+                     :compile [:parse]
+                     :docs [:parse]
+                     :parse []}
+                    [:app]
+                    {:fold task-count}))
 ;; => [[:parse 1] [:compile 2] [:docs 2] [:app 4]]
 \endtt
 
@@ -1816,16 +1891,16 @@ fold counts the routes from each state to the goal:
 (def depth
   (into {} (map (juxt :state :depth))
         (ss/bfs route-graph [:a]
-                    {:extensions [ss/depth-extension]})))
+                {:extensions [ss/depth]})))
 
 (defn shortest-edges [state]
   (filter #(= (inc (depth state)) (depth %))
           (route-graph state)))
 
 (->> (ss/postorder shortest-edges [:a]
-                  {:fold
-                   {:init (fn [{:keys [state]}] (if (= state :e) 1N 0N))
-                    :step (fn [n child] (+' n (:value child)))}})
+                   {:fold
+                    {:init (fn [{:keys [state]}] (if (= state :e) 1N 0N))
+                     :step (fn [n child] (+' n (:value child)))}})
      last
      :value)
 ;; => 2N
@@ -1863,8 +1938,8 @@ decoded incoming edge supplies its weight:
            (min cost (+ (:weight (:via child)) (:value child))))})
 
 (:value (last (ss/postorder dag [:s]
-                                 {:decode-edge identity
-                                  :fold route-cost})))
+                            {:decode-edge identity
+                             :fold route-cost})))
 ;; => -2
 \endtt
 
@@ -1976,8 +2051,8 @@ board using its children: \code{:x} chooses the largest child value and
    :finish (fn [{:keys [score]}] (or score 0))})
 
 (let [positions (ss/postorder legal-moves
-                                    [(vec (repeat 9 nil))]
-                                    {:fold game-value})]
+                              [(vec (repeat 9 nil))]
+                              {:fold game-value})]
   [(count positions) (:value (last positions))])
 ;; => [5478 0]
 \endtt
@@ -2047,7 +2122,7 @@ when alpha reaches beta. Initialize the root with an unbounded window:
    :finish :score})
 
 (def pruning-options
-  {:extensions [ss/depth-extension
+  {:extensions [ss/depth
                 {:start (fn [_] {:alpha ##-Inf :beta ##Inf})}]
    :visit-key (juxt :state :depth :alpha :beta)
    :fold alpha-beta-fold})
@@ -2057,22 +2132,27 @@ when alpha reaches beta. Initialize the root with an unbounded window:
 
 [(:value (last pruned-positions))
  (mapv :state (filter #(contains? terminal-scores (:state %))
-                     pruned-positions))]
+                      pruned-positions))]
 ;; => [3 [:a1 :a2 :a3 :b1 :c1 :c2 :c3]]
 \endtt
 
 Only seven of the nine terminal outcomes are evaluated. The result agrees
 with full minimax: the branch values are 3, 2, and 2, so Max chooses 3.
 The fold never requests the transitions to \code{:b2} or \code{:b3}.
-To trace that same computation, change only the output selection:
+To trace that same computation, call the function of the same name in
+\code{state-space.trace} with the same arguments:
 
 \begtt \hisyntax{clojure}
-(let [events (ss/postorder pruning-game [:root]
-                           (assoc pruning-options :events? true))]
-  [(frequencies (map :phase (filter #(= :visit (:event %)) events)))
+(require '[state-space.trace :as trace])
+
+(let [events (trace/postorder pruning-game [:root] pruning-options)]
+  [(frequencies (map :event events))
    (get-in (last events) [:visit :value])])
-;; => [{:enter 11 :exit 11} 3]
+;; => [{:start 1 :enter 11 :edge 10 :exit 11} 3]
 \endtt
+
+Eleven positions are entered and completed, and ten moves are considered:
+the two outcomes that pruning skips never appear as edges.
 
 No custom traversal or extra pruning callbacks are needed to add tracing.
 Events observe the pruning; they do not control it.
@@ -2127,22 +2207,21 @@ the API. Starting at \code{:api}, report each prerequisite edge and indicate
 whether it points back to a~task that is still being explored.
 
 \smallskip
-\noindent{\bf Solution.} Post-order traversal terminates even when the
-graph has cycles. Its fold receives each successor's
-decoded incoming edge in \code{:via} and a~\code{:back-edge} flag, which identifies an
+\noindent{\bf Solution.} With its default deduplication, post-order
+traversal terminates even when the graph has cycles. Its fold receives each successor's
+decoded incoming edge in \code{:via} and a~\code{:back-edge?} flag, which identifies an
 edge to a~task still being explored:
 
 \begtt \hisyntax{clojure}
 (def edge-report
   {:init (constantly [])
-   :step (fn [edges {:keys [state via back-edge]}]
-           (conj edges [state (:kind via) back-edge]))})
+   :step (fn [edges {:keys [state via back-edge?]}]
+           (conj edges [state (:kind via) back-edge?]))})
 
 (ss/postorder {:api [[:database :requires]]
                :database [[:api :requires]]}
               [:api]
-              {:decode-edge (fn [[state kind]]
-                              {:state state :kind kind})
+              {:decode-edge [:state :kind]
                :fold edge-report})
 ;; => ({:state :database :value [[:api :requires true]]}
 ;;     {:state :api :value [[:database :requires false]]})
@@ -2177,9 +2256,10 @@ provider, then determine how to combine capabilities when dependencies meet.
 \noindent{\bf Solution.} Use sets for capabilities and set union when
 contributions meet. An adjacency map describes how capabilities flow from
 dependencies to services. Seed the database and identity provider with their
-capabilities; \code{:bottom \#\{\}} gives newly reached services an empty set,
-and \code{:join set/union} combines incoming capabilities. Take the last
-progress record's \code{:values} map for the final result:
+capabilities. A~service reached for the first time takes the capabilities
+that arrive, and \code{:join set/union} combines later arrivals with what it
+already has. Take the last progress record's \code{:values} map for the
+final result:
 
 \begtt \hisyntax{clojure}
 (require '[clojure.set :as set])
@@ -2194,10 +2274,9 @@ progress record's \code{:values} map for the final result:
 (def values
   (:values
    (last (ss/propagate service-dependencies
-                           {:catalog-db #{:sql}
-                            :identity-provider #{:oauth}}
-                           {:bottom #{}
-                            :join set/union}))))
+                       {:catalog-db #{:sql}
+                        :identity-provider #{:oauth}}
+                       {:join set/union}))))
 values
 ;; => {:catalog-db #{:sql}
 ;;     :identity-provider #{:oauth}
@@ -2258,11 +2337,10 @@ keeps each destination and its contributed value:
 
 (def progress
   (ss/propagate transfer
-                    {:entry #{}}
-                    {:project identity
-                     :decode-edge identity
-                     :bottom #{}
-                     :join set/union}))
+                {:entry #{}}
+                {:project identity
+                 :decode-edge identity
+                 :join set/union}))
 
 (:values (last progress))
 ;; => {:entry #{}

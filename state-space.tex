@@ -18,12 +18,13 @@
 \sec User documentation
 
 State-space is a~Clojure library for lazily exploring graphs and generated
-state spaces. Graph searches expose visits as lazy sequences: maps whose
-\code{:state} field contains a~value from the problem domain, with optional
-information about how that state was reached. You can inspect intermediate
-results and use ordinary Clojure sequence operations to select, transform,
-or consume only a~prefix of the search rather than requesting only a~final
-answer.
+state spaces. You describe a~problem as states and a~function that gives the
+successors of a~state; the library supplies the traversal. Searches return
+visits as lazy sequences: maps whose \code{:state} field contains a~value
+from the problem domain, with optional information about how that state was
+reached. You can inspect intermediate results and use ordinary Clojure
+sequence operations to select, transform, or consume only a~prefix of the
+search rather than requesting only a~final answer.
 
 To try the examples from the project directory, start a~REPL with
 \code{clojure -M}; the source directory is on the classpath. Load the library
@@ -33,11 +34,12 @@ with:
 (require '[state-space.core :as ss])
 \endtt
 
-The algorithm sections introduce the core searches in order. Continue with
-\ref[identity]{visit identity} and \ref[transitions]{route and transition
-data} when the defaults are not enough. The separate
-\ref[folds]{bottom-up evaluation} section explains folds; optional
-\ref[events]{tracing} follows those building blocks.
+The first sections introduce the searches in order. Continue with
+\ref[identity]{identity and deduplication} and \ref[transitions]{route and
+transition data} when the defaults are not enough. The sections on
+\ref[folds]{bottom-up evaluation} and \ref[propagation]{propagation} cover
+computations that go beyond finding states; optional
+\ref[tracing]{tracing} follows those building blocks.
 The \ref[options]{options and termination} section is reference material.
 All public operations
 and options are explained here; the companion
@@ -45,7 +47,7 @@ and options are explained here; the companion
 {Worked examples PDF} provides practice rather than required background.
 Evaluate this guide's snippets in order in one REPL session.
 
-\secc Choosing an algorithm
+\secc Choosing an operation
 
 Choose the operation by the result you need:
 
@@ -54,18 +56,22 @@ Choose the operation by the result you need:
   need to be minimized.
 * Use \code{bfs} to find states in the fewest transitions when every
   transition has equal cost.
-* Use \code{simple-paths} to enumerate cycle-free routes, keeping distinct
-  routes that reach the same state. The number of routes can grow quickly.
 * Use \code{postorder} to process each state after its successors, for example
   to order prerequisites or compute values bottom-up. On a~finite graph,
-  cycles do not prevent traversal from finishing, but the result is not
-  a~topological order.
+  cycles do not prevent the default traversal from finishing, but the result
+  is then not a~topological order.
 * Use \code{best-first} to prioritize visits by cumulative non-negative cost
-  (Dijkstra's algorithm by default), or by a~custom priority when that
-  priority suits the problem.
+  (Dijkstra's algorithm by default), by cost plus an estimate of what
+  remains (A*), or by a~custom priority when that suits the problem.
 * Use \code{propagate} when arrivals contribute information that must be
   joined and sent through the space again when it changes.
 \enditems
+
+The four searches share one call shape and one set of options. One of them,
+\code{:dedupe}, decides whether a~search visits each position once, explores
+every cycle-free route, or follows every walk; it is what turns \code{dfs}
+into an enumeration of simple paths, or \code{best-first} into a~ranking of
+alternative routes.
 
 Start with a~state and a~successor function. Put information that changes
 future moves in the state itself: for example, \code{[location fuel]} when
@@ -108,7 +114,7 @@ An adjacency map can be passed directly as the space:
 The common call shape is \code{(ss/dfs space starts options)}, with the
 options map optional. \code{starts} is a~collection of starting states, even
 when there is only one. To start at a~vector-valued state such as
-\code{[0 0]}, pass \code{[[0 0]]}. The other graph searches use the same
+\code{[0 0]}, pass \code{[[0 0]]}. The other searches use the same
 call shape; propagation takes a~map of initial state values instead.
 
 The first route reaches \code{:goal} through \code{:left}, so the default
@@ -140,6 +146,21 @@ visits. The consumer can take a~finite prefix even when the space is infinite:
 Successors of a~yielded visit are requested only when the consumer asks for
 more results.
 
+The arguments of an operation are checked when it is called. A~single state
+passed where a~collection of starts is expected, an option the operation
+does not know, or an option value of the wrong shape throws an
+\code{ExceptionInfo} at once, naming the function and the option or argument
+at fault:
+
+\begtt \hisyntax{clojure}
+(try (ss/dfs graph [:start] {:extension []})
+     (catch clojure.lang.ExceptionInfo error
+       (select-keys (ex-data error) [:function :option])))
+;; => {:function state-space.core/dfs :option :extension}
+\endtt
+
+A~misspelled option therefore never silently does nothing.
+
 \secc[context] Visits and route context
 
 The simplest visit contains just \code{:state}. When a~search needs to keep
@@ -149,7 +170,7 @@ options map to include the number of transitions from the start:
 
 \begtt \hisyntax{clojure}
 (ss/dfs graph [:start]
-        {:extensions [ss/depth-extension]})
+        {:extensions [ss/depth]})
 ;; => ({:state :start :depth 0} {:state :left :depth 1}
 ;;     {:state :goal :depth 2} {:state :right :depth 1})
 \endtt
@@ -159,11 +180,15 @@ be combined in the same search:
 
 \begtt \hisyntax{clojure}
 (take 2 (ss/dfs graph [:start]
-                {:extensions [ss/depth-extension
-                              ss/path-extension]}))
+                {:extensions [ss/depth ss/path]}))
 ;; => ({:state :start :depth 0 :path [:start]}
 ;;     {:state :left :depth 1 :path [:start :left]})
 \endtt
+
+The library provides four extensions: \code{ss/path} for the states of the
+route, \code{ss/depth} for the number of transitions, \code{ss/trail} for
+the transitions themselves, and \code{ss/distance} for their total weight.
+The last two are described with \ref[transitions]{transition data}.
 
 An extension is a~map of callbacks, not data copied into each visit. For
 example, the depth extension is equivalent to:
@@ -179,21 +204,20 @@ and returns fields to merge into it. \code{:next} receives the parent visit,
 the transition to the child, and the child visit being built; it returns
 fields to merge into the child.
 Without edge decoding, the transition is simply \code{\{:state child-state\}}.
-Callbacks may be omitted when no work is needed at that stage.
+Callbacks may be omitted when no work is needed at that stage, and may
+return \code{nil} when they have nothing to add.
 
 Extensions run in order. Each callback sees the visit fields added by
 earlier extensions at that stage, and later results override same-named
-context fields. Callbacks must preserve \code{:state}; use separate keys
-for context, preferably namespaced keywords in independently reusable
-extensions to avoid accidental collisions. Bottom-up folding reserves
-\code{:value} for computed fold results, and \code{:via} and
-\code{:back-edge} for successor views;
-extensions must not use these as their own context fields. Event tags live
-in the outer event envelope and do not alter visit context.
-These are caller expectations, not runtime checks; inputs that violate them
-may produce unexpected results.
-Section~\ref[transitions]{Route extensions and transition
-data} shows a~custom extension using all these inputs.
+context fields. Use separate keys for context, preferably namespaced
+keywords in independently reusable extensions to avoid accidental
+collisions. Two rules are enforced when a~visit is built: a~callback must
+return a~map or \code{nil}, and it must not replace \code{:state}. Bottom-up folding
+additionally reserves \code{:value} for computed fold results, and
+\code{:via} and \code{:back-edge?} for successor views; a~fold rejects
+visits that already carry those fields. Section~\ref[transitions]{Route
+extensions and transition data} shows a~custom extension using all these
+inputs.
 
 \secc Breadth-first search
 
@@ -217,8 +241,8 @@ first in this graph, while BFS finds the nearer route:
 By default, BFS reports each state only on its first arrival. In a~static
 space, this means it reports a~state at its minimum edge-count depth from any
 start; here the first route to \code{:goal} is the two-edge route through
-\code{:near}. See section~\ref[identity]{Visit identity} for how to change
-which arrivals count as distinct.
+\code{:near}. See section~\ref[identity]{Identity and deduplication} for how
+to change which arrivals count as distinct.
 If multiple routes reach a~state at that depth, start order and successor
 order determine which route is retained. BFS does not account for edge
 weights; use it when every transition has equal cost.
@@ -228,7 +252,7 @@ depth extension when the edge-count depth is useful:
 
 \begtt \hisyntax{clojure}
 (ss/bfs routes [:start]
-        {:extensions [ss/depth-extension]})
+        {:extensions [ss/depth]})
 ;; => ({:state :start :depth 0} {:state :detour :depth 1}
 ;;     {:state :near :depth 1} {:state :middle :depth 2}
 ;;     {:state :goal :depth 2})
@@ -239,7 +263,7 @@ goal visit. The remaining search is not expanded:
 
 \begtt \hisyntax{clojure}
 (->> (ss/bfs routes [:start]
-                 {:extensions [ss/path-extension]})
+             {:extensions [ss/path]})
      (filter #(= :goal (:state %)))
      first
      :path)
@@ -259,62 +283,6 @@ space:
 ;; => [0 1 2 3]
 \endtt
 
-\secc Simple paths
-
-\code{simple-paths} enumerates routes depth-first without revisiting a~state
-within a~route (by default). Unlike DFS, it does not discard a~state merely
-because a~different route reached it first. This is useful when all
-cycle-free ways through a~small graph matter. Like the other searches, it
-first returns visits with just their \code{:state}. Here the repeated
-\code{:c} is reached by two distinct routes:
-
-\begtt \hisyntax{clojure}
-(def paths {:a [:b :c]
-            :b [:c]
-            :c [:a]})
-
-(ss/simple-paths paths [:a])
-;; => ({:state :a} {:state :b} {:state :c} {:state :c})
-\endtt
-
-To see each route prefix explicitly, add the path extension:
-
-\begtt \hisyntax{clojure}
-(mapv :path
-      (ss/simple-paths paths [:a]
-                           {:extensions [ss/path-extension]}))
-;; => [[:a] [:a :b] [:a :b :c] [:a :c]]
-\endtt
-
-The default path identity is \code{:state}; \code{:visit-key} can select a~
-different identity (see section~\ref[identity]{Visit identity}), and
-\code{:visit-key nil} disables the per-route repetition check. Simple-path
-results are lazy; for example, a~bounded prefix of an infinite chain can be
-consumed:
-
-\begtt \hisyntax{clojure}
-(mapv :state
-      (take 4 (ss/simple-paths (fn [n] [(inc n)]) [0])))
-;; => [0 1 2 3]
-\endtt
-
-A~finite graph can still have many simple paths. Ordinary output lists
-prefixes as they are entered; \code{:events? true} also reports when each
-occurrence finishes. See \ref[events]{traversal output} for details.
-To return route occurrences directly in completion order, pass
-\code{:visit-order :postorder}:
-
-\begtt \hisyntax{clojure}
-(mapv :path
-      (ss/simple-paths paths [:a]
-                       {:visit-order :postorder
-                        :extensions [ss/path-extension]}))
-;; => [[:a :b :c] [:a :b] [:a :c] [:a]]
-\endtt
-
-This keeps separate routes to a~shared state. The \code{postorder} operation
-instead deduplicates visits by key and supports memoized folds.
-
 \secc Post-order traversal
 
 \code{postorder} returns each visit after handling its successors, in
@@ -331,29 +299,15 @@ a~valid build order:
 ;; => ({:state :parse} {:state :compile} {:state :package})
 \endtt
 
-Without a~fold, this is equivalent to \code{dfs} with
-\code{:visit-order :postorder}:
-
-\begtt \hisyntax{clojure}
-(mapv :state
-      (ss/dfs {:package [:compile] :compile [:parse] :parse []}
-              [:package] {:visit-order :postorder}))
-;; => [:parse :compile :package]
-\endtt
-
-\code{postorder} remains a~convenient named operation for this order and is
-the only operation supporting bottom-up folds. It always uses post-order;
-\code{:visit-order} is unused on that operation.
+\code{dfs} and \code{postorder} walk a~space in the same way and differ in
+when they report a~visit: \code{dfs} when it is entered, \code{postorder}
+when everything below it has been handled.
 
 On a~cyclic graph, an edge back to a~visit still being explored is called
-a~back edge. These edges are ignored for traversal and the search
-terminates with DFS post-order when the reachable graph and its successor
-collections are finite; that order is a~valid topological ordering only when
-the reachable graph is acyclic.
-Without a~fold, \code{:visit-key nil} disables deduplication in post-order
-as in ordinary DFS. It can traverse repeated tree occurrences, but no longer
-prevents following cycles forever. Memoized folding requires a~non-\code{nil}
-\code{:visit-key}.
+a~back edge. With the default deduplication these edges are not followed, so
+the search terminates with DFS post-order when the reachable graph and its
+successor collections are finite; that order is a~valid topological ordering
+only when the reachable graph is acyclic.
 
 Post-order traversal is lazy between completed visits, but it finishes
 processing a~visit's successors before returning that visit. Taking the first
@@ -382,105 +336,12 @@ layer, not something that traversal order alone provides: shared successor
 results must be cached and supplied to every parent that uses them.
 See \ref[folds]{Bottom-up evaluation} for the fold API and examples.
 
-\secc[propagation] State propagation
-
-\code{propagate} is a~different kind of graph computation: instead of
-discarding later arrivals at a~state, it joins their information and
-processes that state again when the joined value changes. This is useful for
-analyses that circulate information through cycles, such as reaching
-definitions in a~compiler control-flow graph.
-
-\code{propagate} takes a~space, a~map from starting states to initial
-values, and an options map. \code{:join} combines a~state's old value with
-an incoming contribution. \code{:bottom} is the value used before a~state
-has received any contributions; combining it with a~contribution should
-give that contribution unchanged (an identity for the join).
-For sets of known facts, these are set union and the empty set:
-
-\begtt \hisyntax{clojure}
-(require '[clojure.set :as set])
-
-(def tiny-space {:start [:next]
-                 :next []})
-
-(:values (last (ss/propagate tiny-space
-                                 {:start #{:ready}}
-                                 {:bottom #{}
-                                  :join set/union})))
-;; => {:start #{:ready}, :next #{:ready}}
-\endtt
-
-The result is a~lazy sequence of progress records, not a~sequence of visits:
-
-\begtt \hisyntax{clojure}
-(ss/propagate tiny-space {:start #{:ready}}
-              {:bottom #{} :join set/union})
-;; => ({:values {:start #{:ready}} :changes []}
-;;     {:values {:start #{:ready} :next #{:ready}}
-;;      :processed :start
-;;      :changes [{:state :next :value #{:ready}}]}
-;;     {:values {:start #{:ready} :next #{:ready}}
-;;      :processed :next :changes []})
-\endtt
-
-The initial record has no \code{:processed} key because no state has been
-processed. Later records contain the state just processed, the resulting
-\code{:values} map, and a~vector of destination updates in \code{:changes}.
-Updates follow transition order. A~destination can appear more than once,
-with its accumulated value after each update; \code{:values} holds the
-values after all transitions for that record. Contributions that leave a~
-known value unchanged add no entry, but a~newly discovered state is recorded
-even at \code{:bottom}. Use \code{last} only when propagation terminates.
-
-By default the space receives just the state and sends its current value
-unchanged to every successor. To transform that information, pass
-\code{:project identity}: the space then receives
-\code{\{:state state :value value\}}. Use \code{:decode-edge identity} when
-its successors are already transition maps; each transition contains a~
-destination \code{:state} and an optional \code{:value} contribution.
-If \code{:value} is absent, the current value is passed on unchanged.
-Here each state adds its own fact before contributing to its neighbour:
-
-\begtt \hisyntax{clojure}
-(defn share-facts [{:keys [state value]}]
-  [{:state ({:a :b :b :a} state)
-    :value (conj value state)}])
-
-(:values (last (ss/propagate share-facts {:a #{}}
-                            {:project identity
-                             :decode-edge identity
-                             :bottom #{}
-                             :join set/union})))
-;; => {:a #{:a :b} :b #{:a :b}}
-\endtt
-
-Both states are processed again as their sets grow. Once sending
-information around the cycle changes neither set, the worklist empties.
-State map keys are identities, not visit keys; they may be any Clojure
-value, including \code{nil} and \code{false}. Propagation does not use
-extensions.
-
-Unlike the search algorithms, propagation intentionally revisits a~state
-when its value changes. For order-independent results, the join should be
-associative (grouping contributions does not matter), commutative (their
-order does not matter), and idempotent (repeating a~contribution adds
-nothing). A~transfer function is the computation that turns a~state's value
-into outgoing contributions. It should be monotone in the information
-order: learning more at a~state must not invalidate facts it previously
-sent. A~fixed point is reached when further processing changes no values.
-Termination depends on the problem:
-the two facts above can only accumulate to a~fixed point, but arbitrary
-spaces and value domains need not stabilize. These are
-caller assumptions; the library does not validate them. Each expanded state
-must return a~finite successor collection. Ordinary shortest-path costs do
-not need this operation; the next section covers
-\ref[best-first]{best-first search}.
-
 \secc[best-first] Best-first search
 
 \code{best-first} chooses the pending visit with the lowest priority.
-By default its \code{:distance} is the sum of transition weights, with each
-edge costing one unless \code{:decode-edge} supplies a~\code{:weight}. It is therefore
+By default the priority is the visit's \code{:distance}: the sum of the
+weights of its transitions, with each transition costing one unless it
+supplies a~\code{:weight}. It is therefore
 \ulink[https://en.wikipedia.org/wiki/Dijkstra's_algorithm]{Dijkstra's search}
 when weights are finite and non-negative:
 
@@ -495,11 +356,11 @@ when weights are finite and non-negative:
 ;;     {:state :quick :distance 1} {:state :goal :distance 2})
 \endtt
 
-To account for different transition costs, supply \code{:decode-edge},
-a~function that converts each raw successor into a~transition map.
+To account for different transition costs, supply \code{:decode-edge}. It
+converts each raw successor the space returns into a~transition map.
 The map's required \code{:state} identifies the destination; other fields
-describe the edge. The built-in distance extension reads \code{:weight},
-defaulting to one when that field is absent:
+describe the edge. When successors are tuples, a~vector naming their fields
+is enough:
 
 \begtt \hisyntax{clojure}
 (def weighted-routes
@@ -509,23 +370,19 @@ defaulting to one when that field is absent:
    :goal []})
 
 (ss/best-first weighted-routes [:home]
-               {:decode-edge (fn [[state weight]]
-                               {:state state :weight weight})})
+               {:decode-edge [:state :weight]})
 ;; => ({:state :home :distance 0} {:state :quick :distance 1}
 ;;     {:state :goal :distance 3} {:state :slow :distance 5})
 \endtt
 
-The optional \code{:priority} accepts a~function of the visit or a~keyword
-naming a~visit field. It defaults to \code{:distance}; that default, including
-explicitly passing \code{:priority :distance}, automatically adds
-\code{distance-extension} and gives Dijkstra's ordering. User extensions run
-after it and can replace \code{:distance}, changing that ordering. Other
-priorities do not automatically add \code{distance-extension}; include
-\code{ss/distance-extension} explicitly when the priority or results need
-cumulative distance. Priority values must be mutually comparable because the
-search orders pending visits by comparing them; equal priorities are selected
-in enqueue order. A~priority function can use another visit field or add an
-estimate of remaining cost as in
+Here \code{[:slow 5]} is read as \code{\{:state :slow :weight 5\}}. For
+successors of any other shape, \code{:decode-edge} takes a~function from the
+raw successor to its transition map; \code{identity} suits a~space that
+already returns transition maps.
+
+An estimate of the cost that remains from a~visit can guide the search
+toward a~goal. Pass it as \code{:heuristic}, a~function of the visit; the
+search then orders visits by their distance plus that estimate, as in
 \ulink[https://en.wikipedia.org/wiki/A*_search_algorithm]{A* search}. For
 example, a~route planner can combine the cost already travelled with a~
 lower-bound estimate to the goal:
@@ -538,49 +395,89 @@ lower-bound estimate to the goal:
 (def estimate {:home 3 :hill 4 :river 2 :goal 0})
 
 (->> (ss/best-first roads [:home]
-                        {:decode-edge (fn [[state weight]]
-                                        {:state state :weight weight})
-                         :extensions [ss/path-extension
-                                      ss/distance-extension]
-                         :priority (fn [{:keys [state distance]}]
-                                     (+ distance (estimate state)))})
+                    {:decode-edge [:state :weight]
+                     :extensions [ss/path]
+                     :heuristic (comp estimate :state)})
      (filter #(= :goal (:state %)))
-     first
-     :path)
-;; => [:home :river :goal]
+     first)
+;; => {:state :goal :distance 4 :path [:home :river :goal]}
 \endtt
 
-With the default \code{:visit-key} of \code{:state}, best-first settles each
-state key at most once, using the best priority offered for it before
+The estimate changes the order of exploration, not the cost of a~route:
+\code{:distance} is still the cost travelled.
+
+For any other order, \code{:priority} replaces the default one with
+a~function of the visit. Priority values must be mutually comparable,
+because the search orders pending visits by comparing them, and must not be
+\code{nil}. With a~custom priority the search no longer adds
+\code{:distance} on its own account: list the extensions the priority reads
+in \code{:extensions}. This search minimizes the largest single weight on
+the route instead of the sum:
+
+\begtt \hisyntax{clojure}
+(def steepest
+  (ss/accumulate :steepest (constantly 0)
+                 (fn [steepest transition]
+                   (max steepest (:weight transition)))))
+
+(->> (ss/best-first roads [:home]
+                    {:decode-edge [:state :weight]
+                     :extensions [steepest ss/path]
+                     :priority :steepest})
+     (filter #(= :goal (:state %)))
+     first)
+;; => {:state :goal :steepest 2 :path [:home :river :goal]}
+\endtt
+
+\code{:priority} and \code{:heuristic} cannot be combined: a~custom priority
+that wants an estimate adds it itself. Equal priorities are selected in
+first-in, first-out order; when starts or successors come from an unordered
+collection, their tie order may vary.
+
+With the default \code{:dedupe :search}, best-first settles each
+visit key at most once, using the best priority offered for it before
 settlement. Settling means selecting its pending visit for output; later
-arrivals at that key are ignored. For A*, a~consistent heuristic (remaining-cost
-estimate) with value zero at the goal is
+arrivals at that key are ignored. For A*, a~consistent heuristic
+with value zero at the goal is
 sufficient for an optimal first goal: for every edge from \code{u} to
 \code{v}, its estimate must satisfy \code{h(u) <= weight(u,v) + h(v)}.
 An admissible heuristic never overestimates the remaining cost.
 An admissible but inconsistent heuristic may
-need a~state to be explored again after a~better route is found. When the
-heuristic depends only on the state, use a~\code{:visit-key} that distinguishes
-different path costs, for example \code{(juxt :state :distance)}; this lets
-best-first treat each state and cost pair as a~separate search position.
-This may greatly increase the search and may prevent termination on cyclic
-spaces. It is not a~general reopening mechanism for priorities that depend on
-other visit context. Transition weights must be finite and non-negative.
-Equal priorities are emitted in first-in, first-out (FIFO) enqueue order; when starts or
-successors come from an unordered collection, their tie order may vary.
+need a~state to be explored again after a~better route is found; settling
+once does not do that.
+
+With \code{:dedupe :path}, nothing is settled: every cycle-free route is
+a~visit of its own, and they come in priority order. The visits of a~goal
+therefore list its routes from the cheapest to the most expensive, and
+taking the first few gives the best alternatives:
+
+\begtt \hisyntax{clojure}
+(->> (ss/best-first roads [:home]
+                    {:decode-edge [:state :weight]
+                     :dedupe :path
+                     :extensions [ss/path]})
+     (filter #(= :goal (:state %)))
+     (map (juxt :path :distance)))
+;; => ([[:home :river :goal] 4] [[:home :hill :goal] 6])
+\endtt
+
+The number of routes can grow exponentially with the size of the space, so
+consume such a~ranking lazily. \code{:dedupe :path} also gives an optimal
+first goal with a~heuristic that is admissible and zero at the goal, but
+not consistent.
+
+Transition weights must be finite and non-negative for these guarantees.
 Zero-weight edges are supported, but on an infinite space an infinite region
 of equal or lower priority can indefinitely delay a~positive-cost result.
 The usual A* completeness and optimality guarantees assume bounded branching,
-an admissible heuristic, and edge costs bounded below by a~positive value;
-with multiple-path pruning, consistency is also needed for the usual
-optimality guarantee.
-Best-first requires a~finite collection of starting states and finite
-successor collections for each expanded visit.
+an admissible heuristic, and edge costs bounded below by a~positive value.
+A~custom priority gives the order it describes: newly found candidates may
+have lower priorities than visits already returned, so the results of an
+arbitrary priority are not globally sorted.
 
-Best-first is lazy as well. Starting states are consumed and initialized
-only when the result is consumed; all starts are queued before selecting
-the first visit. When no later extension replaces \code{:distance}, the
-default priority emits visits in nondecreasing cost order. A~finite prefix
+Best-first is lazy as well, but it must examine all starting states before
+selecting the first visit, and all successors of a~visit before selecting
+the next. Both collections must therefore be finite. A~finite prefix
 can be consumed even when the search space is infinite:
 
 \begtt \hisyntax{clojure}
@@ -589,33 +486,112 @@ can be consumed even when the search space is infinite:
 ;; => [0 1 2 3]
 \endtt
 
-\secc[identity] Visit identity
+\secc[identity] Identity and deduplication
+
+Two options decide which arrivals a~search treats as repeats.
+\code{:visit-key} says when two visits are the same position; by default,
+when they have the same \code{:state}. \code{:dedupe} says how often
+a~position may be visited: once in the whole search, once on each route, or
+without limit.
+
+\seccc Once per search
+
+By default, with \code{:dedupe :search}, later visits whose key has already
+been seen are skipped rather than combined with the earlier visit.
+This avoids exploring a~position repeatedly and, for cyclic graphs, prevents
+traversal from following cycles forever. Which arrival comes first
+depends on the search: DFS order for \code{dfs} and \code{postorder},
+minimum edge-count depth for \code{bfs} in a~static space, and minimum
+accumulated cost for \code{best-first} with its default priority and
+non-negative weights.
+
+\seccc Once per path: simple paths
+
+\code{:dedupe :path} only forbids repeating a~key along a~route. A~search
+then no longer discards a~state merely because a~different route reached it
+first: it explores every {\it simple path}, a~route that visits no position
+twice. This is useful when all cycle-free ways through a~graph matter.
+Here \code{:c} is reached by two distinct routes, and the edge from
+\code{:c} back to \code{:a} is never followed:
+
+\begtt \hisyntax{clojure}
+(def paths {:a [:b :c]
+            :b [:c]
+            :c [:a]})
+
+(mapv :path
+      (ss/dfs paths [:a]
+              {:dedupe :path :extensions [ss/path]}))
+;; => [[:a] [:a :b] [:a :b :c] [:a :c]]
+\endtt
+
+Every prefix of a~route is a~visit, so select complete routes by their last
+state. The policy is independent of the search order. \code{bfs} lists the
+same simple paths from the shortest to the longest, \code{best-first} by
+cost, and \code{postorder} when each has been explored to its end:
+
+\begtt \hisyntax{clojure}
+(mapv :path
+      (ss/bfs paths [:a]
+              {:dedupe :path :extensions [ss/path]}))
+;; => [[:a] [:a :b] [:a :c] [:a :b :c]]
+
+(mapv :path
+      (ss/postorder paths [:a]
+                    {:dedupe :path :extensions [ss/path]}))
+;; => [[:a :b :c] [:a :b] [:a :c] [:a]]
+\endtt
+
+A~finite graph can still have very many simple paths, so these results are
+best consumed lazily.
+
+\seccc Without limit: trees and walks
+
+\code{:dedupe :none} visits every arrival. On a~tree nothing is lost by
+that, and no set of seen keys is kept; DFS then visits each occurrence, like
+\code{clojure.core/tree-seq}. The successor function supplies the children
+directly, combining the roles of \code{tree-seq}'s \code{branch?} and
+\code{children} functions; DFS still returns visit maps rather than bare
+nodes. Here the two equal branch subtrees are distinct occurrences:
+
+\begtt \hisyntax{clojure}
+(def repeated-branch {:value :branch
+                      :children [{:value :leaf}]})
+(def tree {:value :root
+           :children [repeated-branch repeated-branch]})
+(defn values [nodes] (mapv :value nodes))
+
+(values (map :state (ss/dfs :children [tree])))
+;; => [:root :branch :leaf]
+
+(values (map :state (ss/dfs :children [tree] {:dedupe :none})))
+;; => [:root :branch :leaf :branch :leaf]
+
+(values (tree-seq (comp seq :children) :children tree))
+;; => [:root :branch :leaf :branch :leaf]
+
+(values (map :state (ss/postorder :children [tree] {:dedupe :none})))
+;; => [:leaf :branch :leaf :branch :root]
+\endtt
+
+With the default policy, the second equal branch is skipped.
+\code{:dedupe :none} preserves both occurrences, matching \code{tree-seq}'s
+pre-order, and does the same when traversing in post-order.
+
+On a~graph with cycles, \code{:dedupe :none} follows every walk and never
+ends on its own. Bound it, for example with \code{:expand?}, or consume
+only a~prefix.
+
+\seccc Choosing the key
 
 State, projection, and identity answer different questions. The
 \code{:state} field represents the problem-domain position.
 \code{:project} chooses the input passed to the successor function;
-\code{:visit-key} defines which arrivals the algorithm treats as equivalent.
+\code{:visit-key} defines which arrivals count as the same position.
 Both callbacks receive the full visit, and their results need not be equal.
-This separation lets a~key distinguish relevant evaluation context while
+This separation lets a~key distinguish relevant context while
 the space receives only the state, or ignore witness fields such as a~path
 while the space reads richer context.
-
-For example, a~game's legal moves may depend only on its board, so
-\code{:project :state} is enough. A~memoized alpha-beta evaluation can
-independently use \code{(juxt :state :depth :alpha :beta)} as its key:
-the board, turn context, and search window identify the computation whose
-result can be reused. Projection describes the space's input; identity
-describes sharing, not a~second representation of that input.
-
-By default, DFS, BFS, post-order traversal, and best-first treat visits with
-equal \code{:state} values as the same search position. This avoids exploring a~
-state repeatedly and, for cyclic graphs, prevents traversal from following
-cycles forever. More precisely, the visit key determines which arrivals an
-algorithm treats as duplicates; later visits with a~key already seen are
-skipped rather than combined with the earlier visit. The exact first arrival
-depends on the search: DFS order for DFS, minimum edge-count depth for BFS in
-a~static space, and minimum accumulated path cost for best-first with its
-default distance priority and non-negative weights.
 
 Sometimes context matters: the same state reached at different depths may
 need to be explored twice. Choose a~\code{:visit-key} that includes that
@@ -629,7 +605,7 @@ context:
                      :goal []})
 
 (ss/dfs context-routes [:start]
-        {:extensions [ss/depth-extension]
+        {:extensions [ss/depth]
          :visit-key (juxt :state :depth)})
 ;; => ({:state :start :depth 0} {:state :near :depth 1}
 ;;     {:state :goal :depth 2} {:state :detour :depth 1}
@@ -654,7 +630,7 @@ by it is still returned:
 
 (ss/bfs depth-limited-routes [:start]
         {:expand? #(< (:depth %) 2)
-         :extensions [ss/depth-extension]})
+         :extensions [ss/depth]})
 ;; => ({:state :start :depth 0} {:state :junction :depth 1}
 ;;     {:state :detour :depth 1} {:state :goal :depth 2})
 \endtt
@@ -665,60 +641,25 @@ This is appropriate when the shallowest arrival is the one that should
 govern exploration. If a~later arrival's context must also be explored, add
 that context to \code{:visit-key}, as above.
 
-The key function receives the full visit map. DFS, BFS, and post-order
-without a~fold allow global deduplication to be disabled by setting
-\code{:visit-key} to \code{nil}. On a~cycle, this can produce an infinite
-result. Simple paths use the key only to prevent repeats within a~route;
-setting it to \code{nil} disables that check.
-Choosing identity is part of modeling the problem. Traversal keys decide
-which arrivals need exploration; fold keys decide which computed results
-can be reused; simple-path keys decide what counts as a~repeat on a~route.
+Choosing identity is part of modeling the problem. Under
+\code{:dedupe :search}, the key decides which arrivals need exploration and,
+with a~fold, which computed results can be reused; under
+\code{:dedupe :path} it decides what counts as a~repeat on a~route.
 Equivalent arrivals need not have identical full visits. For example,
 different paths can provide different witnesses to the same subproblem.
 Retain distinctions that affect the required computation, and omit those
-that do not. The shallowest-arrival example above also shows how an
-algorithm's ordering can make a~later arrival unnecessary.
-
-For a~tree, disabling deduplication makes DFS visit each occurrence, like
-\code{clojure.core/tree-seq}. The successor function supplies the children
-directly, combining the roles of \code{tree-seq}'s \code{branch?} and
-\code{children} functions; DFS still returns visit maps rather than bare
-nodes. Here the two equal branch subtrees are distinct occurrences:
-
-\begtt \hisyntax{clojure}
-(def repeated-branch {:value :branch
-                      :children [{:value :leaf}]})
-(def tree {:value :root
-           :children [repeated-branch repeated-branch]})
-(defn values [nodes] (mapv :value nodes))
-
-(values (map :state (ss/dfs :children [tree])))
-;; => [:root :branch :leaf]
-
-(values (map :state (ss/dfs :children [tree] {:visit-key nil})))
-;; => [:root :branch :leaf :branch :leaf]
-
-(values (tree-seq (comp seq :children) :children tree))
-;; => [:root :branch :leaf :branch :leaf]
-
-(values (map :state (ss/postorder :children [tree] {:visit-key nil})))
-;; => [:leaf :branch :leaf :branch :root]
-\endtt
-
-With the default key, the second equal branch is skipped. Setting the key to
-\code{nil} preserves both occurrences, matching \code{tree-seq}'s preorder.
-The same setting also preserves occurrences when traversing in post-order.
+that do not. Keys should have stable equality and hashing.
 
 \secc[transitions] Route extensions and transition data
 
-Once an algorithm and its order are chosen, extensions can carry
+Once a~search and its order are chosen, extensions can carry
 problem-specific information in visits. As in weighted best-first search,
 \code{:decode-edge} turns raw successors into transition maps. This works
-with any graph search, not only best-first; transition fields do not
+with every search, not only best-first; transition fields do not
 automatically become visit fields.
 
-The built-in \code{trail-extension} records decoded transitions along a~
-route. Unlike \code{path-extension}, it retains edge fields such as labels
+The built-in \code{ss/trail} extension records decoded transitions along a~
+route. Unlike \code{ss/path}, it retains edge fields such as labels
 or weights:
 
 \begtt \hisyntax{clojure}
@@ -727,9 +668,8 @@ or weights:
    :next []})
 
 (ss/dfs weighted-graph [:start]
-        {:decode-edge (fn [[state weight]]
-                        {:state state :weight weight})
-         :extensions [ss/trail-extension]})
+        {:decode-edge [:state :weight]
+         :extensions [ss/trail]})
 ;; => ({:state :start :trail [{:state :start}]}
 ;;     {:state :next :trail [{:state :start}
 ;;                           {:state :next :weight 7}]})
@@ -737,8 +677,17 @@ or weights:
 
 Without a~decoder, each raw successor is treated as a~state, even if it is
 a~map. The trail starts with \code{\{:state start\}}; later entries are the
-decoded transitions. DFS, BFS, and \code{simple-paths} do not interpret edge
-weights; the seven above is retained but does not affect DFS order.
+decoded transitions. DFS, BFS, and post-order traversal do not interpret edge
+weights; the seven above is retained but does not affect DFS order. The
+built-in \code{ss/distance} extension adds them up as \code{:distance},
+counting one for a~transition without \code{:weight}; \code{best-first}
+includes it by default.
+
+A~decoder's result is checked when it is used: it must be a~map containing
+\code{:state}, and a~successor must have exactly the fields a~decoding
+vector names. A~graph whose edges were not all written the same way is
+reported when the search reaches the odd one, rather than producing a~visit
+with a~missing state.
 
 A~custom extension can use all the inputs to \code{:start} and
 \code{:next}. Here the depth extension runs first, so the visit being built
@@ -746,7 +695,7 @@ already contains \code{:depth}. The next extension records where each leg
 started, its label, and the child's state and depth:
 
 \begtt \hisyntax{clojure}
-(def leg-extension
+(def legs
   {:start (fn [visit]
             {:legs [{:to (:state visit) :depth (:depth visit)}]})
    :next (fn [parent transition visit]
@@ -757,9 +706,8 @@ started, its label, and the child's state and depth:
                          :depth (:depth visit)})})})
 
 (ss/dfs {:home [[:park :walk]] :park []} [:home]
-        {:decode-edge (fn [[state label]]
-                        {:state state :label label})
-         :extensions [ss/depth-extension leg-extension]})
+        {:decode-edge [:state :label]
+         :extensions [ss/depth legs]})
 ;; => ({:state :home :depth 0 :legs [{:to :home :depth 0}]}
 ;;     {:state :park :depth 1
 ;;      :legs [{:to :home :depth 0}
@@ -769,11 +717,11 @@ started, its label, and the child's state and depth:
 The parent supplies the accumulated legs, the transition supplies the edge
 label, and the child visit supplies fields computed by earlier extensions.
 Reversing the extension order would make \code{:depth} unavailable to
-\code{leg-extension} at that stage. Callbacks run while candidate visits
+\code{legs} at that stage. Callbacks run while candidate visits
 are prepared, before duplicate detection; they can run for an arrival that
-is ultimately skipped, including a~repeated start or a~path repeat rejected
-by \code{simple-paths}. Prefer pure callbacks rather than using them as
-notifications of emitted visits; perform actions on returned visits while
+is ultimately skipped, including a~repeated start or an arrival that would
+repeat a~position on its path. Prefer pure callbacks rather than using them
+as notifications of returned visits; perform actions on returned visits while
 consuming the result sequence instead.
 
 For the common case of carrying a~single value, \code{accumulate} builds
@@ -783,17 +731,16 @@ visit and \code{step} with the parent's value at \code{key} and the decoded
 transition. For example, track remaining fuel along a~route:
 
 \begtt \hisyntax{clojure}
-(def fuel-extension
+(def fuel-left
   (ss/accumulate :fuel-left (constantly 10)
-                     (fn [fuel transition]
-                       (- fuel (:fuel-used transition)))))
+                 (fn [fuel transition]
+                   (- fuel (:fuel-used transition)))))
 
 (ss/dfs {:trailhead [[:ridge 3]]
          :ridge []}
         [:trailhead]
-        {:decode-edge (fn [[state fuel-used]]
-                        {:state state :fuel-used fuel-used})
-         :extensions [fuel-extension]})
+        {:decode-edge [:state :fuel-used]
+         :extensions [fuel-left]})
 ;; => ({:state :trailhead :fuel-left 10} {:state :ridge :fuel-left 7})
 \endtt
 
@@ -807,8 +754,8 @@ values. This is useful when legal moves depend on search context:
     [(inc state)]))
 
 (ss/dfs bounded-successors [0]
-            {:project identity
-             :extensions [ss/depth-extension]})
+        {:project identity
+         :extensions [ss/depth]})
 ;; => ({:state 0 :depth 0} {:state 1 :depth 1} {:state 2 :depth 2})
 \endtt
 
@@ -819,7 +766,7 @@ called for that visit and no successors are generated:
 \begtt \hisyntax{clojure}
 (ss/dfs {0 [1] 1 [2] 2 [3] 3 []}
         [0]
-        {:extensions [ss/depth-extension]
+        {:extensions [ss/depth]
          :expand? #(< (:depth %) 2)})
 ;; => ({:state 0 :depth 0} {:state 1 :depth 1} {:state 2 :depth 2})
 \endtt
@@ -827,11 +774,9 @@ called for that visit and no successors are generated:
 \secc[folds] Bottom-up evaluation
 
 Route extensions carry information from parent to child. A~fold instead
-combines results from children into a~parent result. Use \code{postorder}
-when only those completed results are needed; DFS with exit or event output
-supports the same evaluation.
-Folding requires a~non-\code{nil} visit key for memoization; simple paths
-do not provide occurrence-based folding.
+combines results from children into a~parent result. It is an option of
+\code{postorder}, the search that returns each visit when its successors
+are complete.
 
 Supply a~\code{:fold} map to compute \code{:value}, with \code{:init}, which receives
 each newly entered visit and returns its initial accumulator (the running
@@ -857,16 +802,16 @@ subtree:
 \endtt
 
 The accumulator belongs to its parent; it is not merged into route context
-or passed to the space or \code{:next}. Each child is evaluated once per
+or passed to the space or \code{:next}. With the default
+\code{:dedupe :search}, each child is evaluated once per
 visit key and contributes once per incoming edge. Counting distinct
 descendants therefore requires sets, not a~sum.
 No child vector is collected automatically. To keep children, explicitly
 accumulate a~vector; to compute a~scalar, retain only that scalar.
-The result cache remains necessary for sharing.
 
 An optional \code{:finish} function converts the final accumulator into
 the visit's \code{:value}; it defaults to \code{identity}. It runs once per
-completed key, including leaves and early stops. It can extract a~result
+completed visit, including leaves and early stops. It can extract a~result
 from a~larger working accumulator. Return a~map value when computing
 several results together.
 
@@ -903,21 +848,20 @@ run its parent's step. Chunked input may realize extra raw successors, but
 no further transition is decoded after an early stop.
 
 Each successor view carries \code{:via}, the transition from this parent,
-and \code{:back-edge}, true if it refers to a~visit still being explored.
+and \code{:back-edge?}, true if it refers to a~visit still being explored.
 Back edges have no computed \code{:value}. This lets a~fold inspect cycles
 without following them again:
 
 \begtt \hisyntax{clojure}
 (def edge-report
   {:init (constantly [])
-   :step (fn [edges {:keys [state via back-edge]}]
-           (conj edges [state (:kind via) back-edge]))})
+   :step (fn [edges {:keys [state via back-edge?]}]
+           (conj edges [state (:kind via) back-edge?]))})
 
 (ss/postorder {:a [[:b :depends-on]]
                :b [[:a :depends-on]]}
               [:a]
-              {:decode-edge (fn [[state kind]]
-                              {:state state :kind kind})
+              {:decode-edge [:state :kind]
                :fold edge-report})
 ;; => ({:state :b :value [[:a :depends-on true]]}
 ;;     {:state :a :value [[:b :depends-on false]]})
@@ -930,7 +874,7 @@ parent first reached that state. Bottom-up computations on a~DAG can reuse
 completed successor values this way. On a~cycle, a~back edge refers to an
 unfinished visit, so a~fold must not assume every successor has
 its computed fields. Completed values may themselves be \code{nil} or
-\code{false}; use \code{:back-edge} or the presence of \code{:value},
+\code{false}; use \code{:back-edge?} or the presence of \code{:value},
 not its truthiness, to distinguish unfinished results.
 Use \ref[propagation]{propagation} instead when
 information must circulate until it stabilizes. If a~result depends on its
@@ -941,9 +885,38 @@ pruning window is not automatically valid under another. Equal keys must
 identify interchangeable computations; a~later arrival does not recompute
 the cached result.
 The key must remain stable from entry through completion; do not base it
-on the computed \code{:value}. The reserved \code{:via} and
-\code{:back-edge} fields are supplied in successor views, not on emitted visits. These input
-expectations are not checked at runtime.
+on the computed \code{:value}. The \code{:via} and
+\code{:back-edge?} fields are supplied in successor views, not on returned
+visits. A~fold reserves all three names: a~visit that already carries one of
+them, from an extension, is rejected.
+
+\seccc Evaluating each occurrence
+
+Sharing results per key is what \code{:dedupe :search} means for a~fold.
+Under the other policies there is nothing to share: each occurrence of
+a~position is evaluated on its own, and no completed results are retained.
+\code{:dedupe :none} folds a~tree without a~cache. \code{:dedupe :path}
+evaluates every simple path, and an edge that would return to a~position on
+the current route arrives as a~back-edge view; this computes values that
+depend on the route taken, such as the longest simple path from each
+occurrence:
+
+\begtt \hisyntax{clojure}
+(def longest-path
+  {:init (constantly 0)
+   :step (fn [longest {:keys [value back-edge?]}]
+           (if back-edge?
+             longest
+             (max longest (inc value))))})
+
+(:value (last (ss/postorder {:a [:b :c] :b [:c :d] :c [:b :d] :d [:a]}
+                            [:a]
+                            {:dedupe :path :fold longest-path})))
+;; => 3
+\endtt
+
+Such an evaluation visits every route, so its cost follows the number of
+simple paths rather than the size of the graph.
 
 \seccc Advanced: passing updated context to the next child
 
@@ -958,8 +931,7 @@ from \code{:step} to stop when it closes.
 
 \code{:descend} runs once per examined edge, including arrivals at cached
 keys and back edges, but never after a~cutoff. It does not run for starts;
-initialize root context with a~\code{:start} extension. It must return
-a~context map preserving \code{:state} and the reserved fields.
+initialize root context with a~\code{:start} extension.
 Only the returned fields become child context; the full accumulator is not
 implicitly exposed. If those fields affect computation, include them in
 the visit key. For example, a~depth-alternating alpha-beta search can key
@@ -970,211 +942,302 @@ Such a~table is a~specialized game-search cache that distinguishes exact
 scores from lower and upper bounds when deciding whether to reuse them.
 The worked examples include a~complete alpha-beta search.
 
-For option defaults and termination behavior, see
-section~\ref[options]{Options and termination}.
+Together, the three directions make a~fold a~general evaluator over the
+search tree: extensions carry values down from parents, \code{:step} carries
+results up from children, and \code{:descend} carries them across from
+earlier siblings.
 
-\secc[events] Advanced: traversal output and progress events
+\secc[propagation] State propagation
 
-Ordinary searches need no output options. Each search returns its natural
-result by default: \code{dfs} and \code{simple-paths} return visits in
-pre-order, while \code{postorder} returns completed visits. To trace
-traversal decisions, set \code{:events? true}. This returns a~lazy stream of
-event maps. A~
-\code{:visit} event contains a~\code{:phase} and nested \code{:visit} map.
-A~\code{:candidate} event describes a~start or decoded transition considered
-by the traversal:
+\code{propagate} is a~different kind of graph computation: instead of
+discarding later arrivals at a~state, it joins their information and
+processes that state again when the joined value changes. This is useful for
+analyses that circulate information through cycles, such as reaching
+definitions in a~compiler control-flow graph.
+
+\code{propagate} takes a~space, a~map from starting states to initial
+values, and an options map. Its one required option, \code{:join}, combines
+a~state's current value with an incoming contribution. A~state reached for
+the first time simply takes the contribution it receives.
+For sets of known facts, the join is set union:
 
 \begtt \hisyntax{clojure}
-(mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
-      (filter #(= :visit (:event %))
-      (ss/dfs {:root [:left :right]} [:root] {:events? true})))
-;; => [[:root :enter] [:left :enter] [:left :exit]
-;;     [:right :enter] [:right :exit] [:root :exit]]
+(require '[clojure.set :as set])
 
+(def tiny-space {:start [:next]
+                 :next []})
+
+(:values (last (ss/propagate tiny-space
+                             {:start #{:ready}}
+                             {:join set/union})))
+;; => {:start #{:ready}, :next #{:ready}}
 \endtt
 
-\code{postorder} is the completed-visit view of DFS. Filtering lifecycle
-events gives the same visits:
+The result is a~lazy sequence of progress records, not a~sequence of visits:
 
 \begtt \hisyntax{clojure}
-(= (ss/postorder {:root [:left :right]} [:root])
-   (->> (ss/dfs {:root [:left :right]} [:root] {:events? true})
-        (filter #(= :visit (:event %)))
-        (filter #(= :exit (:phase %)))
-        (map :visit)))
+(ss/propagate tiny-space {:start #{:ready}} {:join set/union})
+;; => ({:values {:start #{:ready}} :changes []}
+;;     {:values {:start #{:ready} :next #{:ready}}
+;;      :processed :start
+;;      :changes [{:state :next :value #{:ready}}]}
+;;     {:values {:start #{:ready} :next #{:ready}}
+;;      :processed :next :changes []})
+\endtt
+
+The initial record has no \code{:processed} key because no state has been
+processed. Later records contain the state just processed, the resulting
+\code{:values} map, and a~vector of destination updates in \code{:changes}.
+Updates follow transition order. A~destination can appear more than once,
+with its accumulated value after each update; \code{:values} holds the
+values after all transitions for that record. Contributions that leave a~
+known value unchanged add no entry, but a~newly reached state is always
+recorded. Use \code{last} only when propagation terminates.
+
+By default the space receives just the state and sends its current value
+unchanged to every successor. To transform that information, pass
+\code{:project identity}: the space then receives
+\code{\{:state state :value value\}}. Use \code{:decode-edge identity} when
+its successors are already transition maps; each transition contains a~
+destination \code{:state} and an optional \code{:value} contribution.
+If \code{:value} is absent, the current value is passed on unchanged.
+Here each state adds its own fact before contributing to its neighbour:
+
+\begtt \hisyntax{clojure}
+(defn share-facts [{:keys [state value]}]
+  [{:state ({:a :b :b :a} state)
+    :value (conj value state)}])
+
+(:values (last (ss/propagate share-facts {:a #{}}
+                             {:project identity
+                              :decode-edge identity
+                              :join set/union})))
+;; => {:a #{:a :b} :b #{:a :b}}
+\endtt
+
+Both states are processed again as their sets grow. Once sending
+information around the cycle changes neither set, the worklist empties.
+The keys of the initial-values map are the states themselves; they may be any Clojure
+value, including \code{nil} and \code{false}. Propagation identifies
+a~position by its state, so it has no \code{:visit-key}, \code{:dedupe},
+or \code{:extensions}.
+
+Unlike the searches, propagation intentionally revisits a~state
+when its value changes. For order-independent results, the join should be
+associative (grouping contributions does not matter), commutative (their
+order does not matter), and idempotent (repeating a~contribution adds
+nothing). A~transfer function is the computation that turns a~state's value
+into outgoing contributions. It should be monotone in the information
+order: learning more at a~state must not invalidate facts it previously
+sent. A~fixed point is reached when further processing changes no values.
+Termination depends on the problem:
+the two facts above can only accumulate to a~fixed point, but arbitrary
+spaces and value domains need not stabilize. These are
+assumptions about the problem; the library cannot check them. Each expanded
+state must return a~finite successor collection. Ordinary shortest-path costs
+do not need this operation; \ref[best-first]{best-first search} covers them.
+
+\secc[tracing] Tracing a~search
+
+The searches return their results. To see how a~search arrives at them, the
+\code{state-space.trace} namespace offers the same four searches,
+\code{dfs}, \code{postorder}, \code{bfs}, and \code{best-first}, with the
+same arguments and options. Each returns the steps of the search as a~lazy
+sequence of events instead of its visits:
+
+\begtt \hisyntax{clojure}
+(require '[state-space.trace :as trace])
+
+(trace/dfs {:root [:leaf]} [:root])
+;; => ({:event :start, :visit {:state :root}, :accepted? true}
+;;     {:event :enter, :visit {:state :root}}
+;;     {:event :edge, :from {:state :root}, :transition {:state :leaf},
+;;      :visit {:state :leaf}, :accepted? true}
+;;     {:event :enter, :visit {:state :leaf}}
+;;     {:event :exit, :visit {:state :leaf}}
+;;     {:event :exit, :visit {:state :root}})
+\endtt
+
+Every event is a~map with an \code{:event} key. There are four kinds:
+
+\begitems
+* \code{:start} reports that a~starting state was considered. Its
+  \code{:visit} is the starting visit.
+* \code{:edge} reports that a~transition out of an entered visit was
+  considered. \code{:from} is that visit, \code{:transition} the decoded
+  transition, and \code{:visit} the candidate visit it leads to.
+* \code{:enter} reports that a~visit was accepted for exploration, before
+  its successors are requested.
+* \code{:exit}, in depth-first traces only, reports that everything below
+  a~visit has been handled.
+\enditems
+
+\code{:start} and \code{:edge} events carry the decision the search made
+about their candidate in \code{:accepted?}. A~rejected candidate also has
+a~\code{:reason}: \code{:already-visited} when its key was entered before,
+\code{:on-path} when its key occurs on the route leading to it under
+\code{:dedupe :path}, and \code{:not-better} in best-first search when
+a~pending visit of the same key has an equal or better priority. Selecting
+events with a~reason therefore lists what a~search declined to explore:
+
+\begtt \hisyntax{clojure}
+(filter :reason (trace/dfs {:a [:b] :b [:a]} [:a]))
+;; => ({:event :edge, :from {:state :b}, :transition {:state :a},
+;;      :visit {:state :a}, :accepted? false, :reason :already-visited})
+\endtt
+
+The \code{:enter} events of a~trace are exactly the visits that
+\code{dfs}, \code{bfs}, or \code{best-first} returns, in the same order and
+with the same route context. The \code{:exit} events of a~depth-first trace
+are the visits of \code{postorder}:
+
+\begtt \hisyntax{clojure}
+(defn visits-at [event events]
+  (map :visit (filter #(= event (:event %)) events)))
+
+(= (ss/dfs graph [:start])
+   (visits-at :enter (trace/dfs graph [:start])))
+;; => true
+
+(= (ss/postorder graph [:start])
+   (visits-at :exit (trace/dfs graph [:start])))
 ;; => true
 \endtt
 
-Candidate events contain \code{:origin :start} or \code{:origin :edge}, the
-candidate \code{:visit}, and \code{:disposition :scheduled} or
-\code{:disposition :discarded}. Edge candidates also include \code{:from} and
-\code{:transition}. A~discarded candidate has a~\code{:reason}. Each accepted
-visit enters once and exits once if consumption reaches its completion.
-With \code{:visit-key nil}, each occurrence has its own entry and exit.
-\code{simple-paths} also emits events for each accepted path occurrence.
-Its default output is pre-order; filtering event output by
-\code{:phase :exit} keeps distinct routes to the same state separate.
-Visit maps preserve route context and never receive event envelope fields;
-event data does not enter extension, projection, expansion, or identity
-callback inputs. A~visit may still use
-\code{:phase} as route context inside its nested \code{:visit} map.
-
-Exit follows the traversal's deduplication, cycle, and pruning rules.
-A~visit rejected by \code{:expand?} still enters and exits, without
-requesting successors. Back edges to active visits are rejected as candidate
-events, so exit
-does not promise every successor has exited.
-Stopping on entry does not request successors; stopping on exit need not
-inspect the next sibling. Early stopping can leave unmatched entries, and
-an infinite descending branch can produce entries forever without exits.
-Events are observations, not guaranteed resource-cleanup callbacks.
-
-Folds are supported only by \code{postorder}, whose default output includes
-the completed visits and their computed \code{:value}. With
-\code{:events? true}, fold results appear on exit events. Initialization runs
-only when consumption resumes after entry. Without a~fold, selecting entry
-visit events recovers ordinary DFS visits from their nested \code{:visit}
-maps; a~fold can additionally cut off siblings. This guarantees visit order
-and context, not identical callback timing: ordinary traversal may prepare a~
-chunk of candidates ahead.
-\code{simple-paths} ignores \code{:fold}: occurrence-based evaluation
-differs from shared-key memoization.
-\code{postorder} event output is the shared DFS event stream.
-
-To observe evaluation on descent as well as return, ask DFS for events.
-Using the earlier \code{subtree-size} fold, entries expose route visits
-and exits additionally expose subtree sizes:
+\code{trace/dfs} and \code{trace/postorder} produce the same events;
+\code{trace/postorder} additionally accepts a~\code{:fold}, whose results
+appear on the visits of \code{:exit} events. Using the earlier
+\code{subtree-size} fold:
 
 \begtt \hisyntax{clojure}
-(vec (ss/postorder {:root [:leaf]} [:root]
-                   {:events? true :fold subtree-size}))
-;; => [{:event :candidate, :origin :start, :visit {:state :root},
-;;      :disposition :scheduled}
-;;     {:event :visit, :phase :enter, :visit {:state :root}}
-;;     {:event :candidate, :origin :edge, :from {:state :root},
-;;      :transition {:state :leaf}, :visit {:state :leaf},
-;;      :disposition :scheduled}
-;;     {:event :visit, :phase :enter, :visit {:state :leaf}}
-;;     {:event :visit, :phase :exit, :visit {:state :leaf, :value 1}}
-;;     {:event :visit, :phase :exit, :visit {:state :root, :value 2}}]
+(visits-at :exit (trace/postorder {:root [:leaf]} [:root]
+                                  {:fold subtree-size}))
+;; => ({:state :leaf :value 1} {:state :root :value 2})
 \endtt
 
-BFS and best-first also accept \code{:events? true}. Across the searches,
-\code{:phase :enter} means an accepted visit has been selected for
-processing, before requesting its successors. Best-first settles the key
-at that point; a~candidate replaced while pending never emits a~visit event.
-Their completion event is \code{:phase :expand}, not DFS's
-\code{:phase :exit}. Expansion means only that the visit's immediate
-outgoing transitions have been handled. It does not promise completed
-descendants or a~bottom-up value:
+Entry precedes successor generation; exit follows the traversal's
+deduplication, cycle, and pruning rules. A~visit rejected by \code{:expand?}
+still enters and exits, without requesting successors. Back edges to active
+visits are rejected, so an exit does not promise that every successor has
+exited. A~fold can cut off siblings and thereby change which edges and
+visits occur.
+
+BFS and best-first have no exits: a~visit is entered when the search selects
+it, and nothing marks the return from its descendants. The two differ in
+when an accepted candidate is entered. BFS enters it at once, so a~visit's
+edges alternate with the entries of its successors. Best-first first queues
+every successor of the visit it selected, then selects the best pending
+visit:
 
 \begtt \hisyntax{clojure}
-(mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
-      (filter #(= :visit (:event %))
-      (ss/bfs {:root [:left :right]} [:root] {:events? true})))
-;; => [[:root :enter] [:left :enter] [:right :enter]
-;;     [:root :expand] [:left :expand] [:right :expand]]
+(defn steps [events]
+  (mapv (juxt :event (comp :state :visit)) events))
 
-(mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
-      (filter #(= :visit (:event %))
-      (ss/best-first {:root [:left :right]} [:root] {:events? true})))
-;; => [[:root :enter] [:root :expand] [:left :enter]
-;;     [:left :expand] [:right :enter] [:right :expand]]
+(steps (trace/bfs {:root [:left :right]} [:root]))
+;; => [[:start :root] [:enter :root]
+;;     [:edge :left] [:enter :left]
+;;     [:edge :right] [:enter :right]]
+
+(steps (trace/best-first {:root [:left :right]} [:root]))
+;; => [[:start :root] [:enter :root]
+;;     [:edge :left] [:edge :right]
+;;     [:enter :left] [:enter :right]]
 \endtt
 
-BFS emits a~candidate event when a~start or successor is queued. Its
-\code{:disposition :scheduled} means the candidate entered the queue, not
-that it will necessarily be expanded: a~later \code{:skip} visit event
-records a~queued duplicate rejected when it reaches the front. BFS keeps
-lazy successor chunks, so it can schedule children before the parent's
-outgoing sequence is exhausted. Infinite starts can postpone all expansions,
-and an infinite outgoing sequence can produce candidate events forever
-without a~parent expansion event. Best-first emits each candidate event when
-it decides whether to enqueue, improve, or discard the candidate, then selects
-the next visit after the current expansion. Thus candidate events report the
-decision made at that point; later visit events report what happens when
-queued candidates are selected. Stopping on an expansion does not select the
-next visit. Neither algorithm reports expansion if a~callback throws before
-it finishes.
+In best-first search an accepted candidate is therefore only pending: it is
+entered when selected, unless a~later candidate of the same key arrives
+with a~better priority first. That later \code{:edge} event names the visit
+it displaced under \code{:replaced}. Here the direct road to the goal is
+queued at cost ten and then displaced by the route through \code{:via}:
 
-Filtering entry visit events and selecting their \code{:visit} maps recovers
-ordinary visits in the same order and with the same route context. BFS and
-best-first ignore \code{:fold}. Pruned visits still report local completion
-without calling the space. Event fields never enter callbacks or identity
-functions, and events are not guaranteed cleanup notifications.
+\begtt \hisyntax{clojure}
+(->> (trace/best-first {:start [[:goal 10] [:via 1]]
+                        :via [[:goal 2]]}
+                       [:start]
+                       {:decode-edge [:state :weight]})
+     (filter :replaced)
+     (map (juxt :visit :replaced)))
+;; => ([{:state :goal :distance 3} {:state :goal :distance 10}])
+\endtt
+
+Events are produced as lazily as visits: stopping at an entry does not
+request that visit's successors. A~partially consumed trace can therefore
+hold an \code{:enter} without its \code{:exit}, and an infinite descending
+branch produces entries forever. The visits inside events are ordinary visit
+maps: those of \code{:start} and \code{:edge} events are candidates, some of
+which a~search never returns, and only \code{:exit} visits carry a~fold's
+\code{:value}. Event fields never reach extensions, the space,
+\code{:expand?}, or \code{:visit-key}. Events describe what happened. They
+are not hooks: nothing a~consumer does with them influences the search, and
+they are not guaranteed notifications for releasing resources.
+
+\code{propagate} has no trace of its own, because its progress records
+already report every step.
 
 \secc[options] Options and termination
 
-The following route options are common to the graph searches. All searches
-and \code{propagate} accept \code{:events?}; best-first accepts
-\code{:priority}; post-order traversal supports a~\code{:fold},
-described in \ref[folds]{Bottom-up evaluation}.
+The four searches accept the following options. All are optional, and
+\code{nil} means the same as leaving an option out. Callbacks receive the
+full visit unless stated otherwise.
 
 \begitems
-* \code{:events?} is a~boolean option that opts into event output. Without
-  it, each operation returns its natural result: pre-order visits for DFS,
-  simple-paths, BFS, and best-first;
-  completed visits for post-order; and bare progress records for propagation.
-  Candidate events describe starts and decoded transitions. BFS emits a~
-  candidate event when it queues that candidate; \code{:disposition
-  :scheduled} means queued, not yet accepted. When dequeued, it emits a~visit
-  event with phase \code{:enter} or \code{:skip}. Best-first emits the
-  candidate event when it decides to enqueue, improve, or discard it; selected
-  visits emit \code{:enter}, followed by \code{:expand} after their outgoing
-  transitions are handled. DFS and simple-paths emit \code{:exit} when an
-  accepted occurrence completes; post-order returns those completed visits
-  directly.
-* \code{:project} chooses what is passed to the space, applied to the full
-  visit. It defaults to \code{:state}.
-* \code{:expand?} decides whether to request successors for a~visit, applied
-  to the full visit. It defaults to a~function that accepts every visit; a~
-  rejected visit is still returned.
-* \code{:decode-edge} optionally converts each raw successor to a~transition
-  map containing \code{:state}. Without a~decoder, the raw successor is the
-  state.
-* \code{:extensions} is an ordered collection of maps, empty by default.
-  \code{:start} and \code{:next} callbacks return maps of route-context fields
+* \code{:extensions} is an ordered collection of extensions, empty by
+  default. An extension is a~map with optional \code{:start} and
+  \code{:next} callbacks that return maps of route-context fields
   to add or replace.
-* \code{:visit-key} selects the key used for duplicate detection, applied to
-  the full visit. It defaults to \code{:state}; its meaning and restrictions
-  vary by algorithm.
-  Memoized folds and best-first require a~non-\code{nil} key.
-* \code{dfs} and \code{simple-paths} accept
-  \code{:visit-order :preorder} (default) or \code{:visit-order :postorder}
-  to choose the order of ordinary visits; simple paths preserve separate
-  route occurrences. Other values throw \code{ExceptionInfo}, even with
-  events enabled. Event output always preserves traversal chronology.
-* Best-first accepts \code{:priority}, a~visit function or field keyword.
-  It defaults to \code{:distance}, automatically enabling
-  \code{distance-extension}; explicitly passing \code{:priority :distance}
-  does the same. Other priorities do not add it. Extensions run first, so a~
-  later extension can replace \code{:distance} and affect the default order.
-  Priority values must be mutually comparable.
-* \code{postorder} accepts \code{:fold}, a~map with required
-  \code{:init} and \code{:step} functions and optional \code{:finish}
-  and \code{:descend}.
+* \code{:decode-edge} converts each raw successor to a~transition
+  map containing \code{:state}. It is a~function, or a~vector of field names
+  for successors that are tuples. Without a~decoder, the raw successor is the
+  state.
+* \code{:visit-key} selects the key that identifies a~position. It defaults
+  to \code{:state}.
+* \code{:dedupe} chooses how often a~key may be visited: \code{:search}
+  (the default) once in the whole search, \code{:path} once on each route,
+  or \code{:none} without limit.
+* \code{:expand?} decides whether to request successors for a~visit. It
+  defaults to a~function that accepts every visit; a~rejected visit is
+  still returned.
+* \code{:project} chooses what is passed to the space. It defaults to
+  \code{:state}; \code{identity} passes the full visit.
 \enditems
 
-\code{simple-paths} uses \code{:visit-key} to prevent repeats on each route,
-rather than to deduplicate the entire search.
+\code{postorder} additionally accepts \code{:fold}, a~map with required
+\code{:init} and \code{:step} functions and optional \code{:finish}
+and \code{:descend}, described in \ref[folds]{Bottom-up evaluation}.
+\code{best-first} additionally accepts \code{:heuristic}, an estimate of the
+remaining cost added to \code{:distance}, or \code{:priority}, which
+replaces the default order; the two cannot be combined.
+The functions of \code{state-space.trace} accept exactly the options of the
+search they trace.
 
-\code{propagate} uses \code{:project}, \code{:expand?}, and
-\code{:decode-edge}; \code{:bottom} and \code{:join} are required. Its map
-keys identify states, so it does not use \code{:visit-key} or
-\code{:extensions}.
+\code{propagate} requires \code{:join} and accepts \code{:decode-edge},
+\code{:expand?}, and \code{:project}. Its map keys identify states, so it
+has no \code{:visit-key}, \code{:dedupe}, or \code{:extensions}.
 
-Supplying the removed \code{:emit} option, a~non-boolean \code{:events?}, or
-configuring a~fold with \code{:visit-key nil} throws \code{ExceptionInfo}
-when called, before traversal callbacks run. DFS rejects \code{:fold};
-other operations without folding ignore it. Unused options are ignored.
-Fold maps and their callbacks are checked when called; other data and
-callback contracts are the caller's responsibility and are not validated.
+An operation checks its arguments when it is called, before any callback
+runs. It throws \code{ExceptionInfo} for an option it does not support, an
+option value of the wrong shape, an options argument that is not a~map,
+starting states that are not a~collection, a~missing \code{:join}, or
+a~\code{:priority} combined with a~\code{:heuristic}. The exception data
+contain the qualified name of the function under \code{:function}, and
+either the \code{:option} at fault or, for the options map, the starting
+states, and the initial values, the \code{:argument}. An option that belongs
+to another operation is reported with the operation it belongs to.
+
+What callbacks return can only be checked when they run, so these failures
+surface when the search reaches them: a~decoder result without
+\code{:state}, a~successor that does not match a~decoding vector, an
+extension or \code{:descend} callback that returns something other than
+a~map or \code{nil} or that replaces \code{:state}, a~visit whose fields
+collide with a~fold's, and a~\code{nil} priority. Beyond these checks, callbacks are trusted: a~space
+must return \code{nil} or a~collection of successors, and visit keys should
+have stable equality and hashing.
 
 To exhaust a~result sequence after finitely many visits, the start collection
 and the reachable search must be finite, and calls to the space and callbacks
 must return.
-Disabling deduplication on a~cycle can make DFS or BFS produce visits forever.
-Simple-path enumeration can still be large even on a~finite graph because
+\code{:dedupe :none} on a~cycle makes a~search produce visits forever.
+Enumeration of simple paths can still be large even on a~finite graph because
 there may be many distinct routes.
 
 For an infinite space, DFS can follow an infinite branch forever, preventing
@@ -1184,7 +1247,7 @@ many successors; an infinite successor collection can prevent deeper levels
 from being reached.
 Post-order traversal must finish a~visit's successors before yielding it.
 Best-first requires finite starts and finite successor collections for each
-expanded visit. DFS, BFS, simple-path enumeration, and best-first results are
+expanded visit. The results of all four searches are
 lazy, so use a~bounded operation such as \code{take} or \code{first} with
 \code{filter} when only part of a~result is needed. Post-order traversal is
 lazy between completed visits, but a~parent is not returned until its
@@ -1193,11 +1256,12 @@ An infinite sequence of leaf successors can therefore produce completed
 visits indefinitely, although its parent cannot finish unless pruned.
 
 Laziness does not mean constant memory or exactly one callback per returned
-visit. Deduplication retains seen keys, BFS retains a~pending frontier, and
-DFS with exit or event output retains active ancestor frames for returning
-after its children; entry-only traversal does not retain those frames.
-Post-order evaluation with a~fold also retains known visits and their
-computed values; traversal without a~fold only needs the seen keys.
+visit. Deduplication per search retains seen keys, BFS retains a~pending
+frontier, and post-order traversal retains active ancestor frames for
+returning after its children; \code{dfs} does not retain those frames.
+A~fold that shares results also retains known visits and their
+computed values; traversal without a~fold only needs the seen keys, and
+\code{:dedupe :none} needs neither.
 Path and trail extensions retain route data. Keeping the head of a~result
 sequence also retains the realized visits; keeping propagation's progress
 records retains their persistent value-map snapshots. A~chunked successor
@@ -1205,23 +1269,16 @@ sequence may compute several raw values at once, and best-first and
 propagation consume all successors of an expanded state before producing
 the next result.
 
-The space must be callable on the projected value and return \code{nil} or a~
-collection of successors. \code{:project}, \code{:visit-key}, and
-\code{:expand?} must be callable; \code{:visit-key} may be \code{nil} only
-where allowed above. When supplied, \code{:decode-edge} must return a~map
-containing \code{:state}. Extension callbacks must return maps. Visit keys
-should have stable equality and hashing. These data and callback contracts
-are not validated at runtime.
-
 \secc Computational costs
 
-With deduplication enabled, for a~finite reachable graph with $V$ visit keys
+With \code{:dedupe :search}, for a~finite reachable graph with $V$ visit keys
 and $E$ examined transitions, DFS, BFS, and post-order traversal perform $O(V+E)$ graph
 bookkeeping. This treats hash-based lookup as effectively constant and
 excludes successor generation, state hashing, callback work, and output
 construction. Best-first uses a~keyed sorted queue, giving
-$O((V+E)\log V)$ queue work. Simple-path enumeration depends on the number
-of route prefixes, which may be exponential. Propagation also depends on
+$O((V+E)\log V)$ queue work. Under \code{:dedupe :path} the work follows
+the number of route prefixes, which may be exponential, and each visit
+carries the set of keys on its route. Propagation also depends on
 how often a~state's value improves, not just on graph size.
 
 Callbacks can change these bounds. A~fold that collects children and
@@ -1234,109 +1291,112 @@ domain operations require.
 Identity matters as much as the traversal: include information that affects
 future choices or results, but do not distinguish histories merely because
 they provide different witnesses. For trees with unique states,
-\code{:visit-key nil} avoids a~visited set in DFS and BFS.
+\code{:dedupe :none} avoids a~visited set.
 
 The library supplies traversal order, graph identity, reusable context, and
 stack-safe dependency evaluation; it does not remove their allocation
-costs. A~flat cumulative sum or first-match lookup needs no graph machinery.
+costs. On larger inputs the searches take from somewhat less to about twice
+the time of direct Clojure implementations of the same algorithms with
+persistent data structures; \code{clojure -M:standard-bench} runs that
+comparison. A~flat cumulative sum or first-match lookup
+needs no graph machinery.
 The worked examples include direct alternatives for such cases.
 
 \sec Technical documentation
 
-This section follows the implementation from visits and transitions through
-frontiers and traversal loops. Code excerpts are included directly from the
-source files. The internal traversal helpers and lifecycle engine are shown
-in full so the extracted implementation remains traceable from this guide.
-
-\_newcount\sourcefirstline
-\_newcount\sourcelastline
-\directlua{
-  local excerpt_bounds = {
-    visits = {"(ns state-space.core", "(defn- with-required"},
-    ["preparing-search"] = {"(defn- with-required", "(defn- explore"},
-    ["shared-traversal"] = {"(defn- explore", "(defn postorder"},
-    postorder = {"(defn postorder", "(defn propagate"},
-    propagation = {"(defn propagate", "(defn- enqueue"},
-    ["best-first"] = {"(defn- enqueue"}
-  }
-
-  function state_space_excerpt_range(path, name)
-    local file = assert(io.open(path, "r"))
-    local lines, line_count = {}, 0
-    for line in file:lines() do
-      line_count = line_count + 1
-      lines[line_count] = line
-    end
-    file:close()
-    local bounds = assert(excerpt_bounds[name],
-                         "unknown source excerpt: " .. name)
-    local function find_line(prefix)
-      if not prefix then return nil end
-      local found
-      for line_number, line in ipairs(lines) do
-        if line == prefix then
-          assert(not found, "duplicate source excerpt boundary: " .. prefix)
-          found = line_number
-        end
-      end
-      assert(found, "missing source excerpt boundary: " .. prefix)
-      return found
-    end
-    local first_line = find_line(bounds[1])
-    local next_line = find_line(bounds[2])
-    local last_line = next_line and next_line - 1 or line_count
-    while last_line >= first_line and lines[last_line] == "" do
-      last_line = last_line - 1
-    end
-    assert(first_line and last_line and first_line <= last_line,
-           "missing or empty source excerpt markers: " .. name)
-    local backslash = string.char(92)
-    tex.sprint(backslash .. "sourcefirstline=" .. first_line ..
-               backslash .. "sourcelastline=" .. last_line)
-  end
-}
+This section follows the implementation from the public functions to the
+traversal engines. The internal source files are included in full, so the
+implementation remains traceable from this guide.
 
 \load[doc]
 \hyperlinks \Blue \Green
 \def\bgverbcolor{\setcmykcolor{0 0 .12 0}}
 
-\secc Visits, transitions, and extensions
+\secc Structure
 
-The algorithms exchange visit maps. \code{:state} is the problem's state;
-extensions add derived values to the same map. A~raw successor is either
-already a~state or is decoded into a~transition map. Its \code{:state}
-becomes the child's state, while the remaining transition fields are passed
-to \code{:next} callbacks. This gives path, depth, trail, and application
-specific extensions one shared lifecycle.
-Callback maps are reduced directly by key and value into the visit, in
-extension order.
+The public namespaces are thin. \code{state-space.core} defines the
+operations and the extensions with their documentation, and
+\code{state-space.trace} the traced searches; neither contains traversal
+logic. Both call \code{state-space.internal.search}, which checks the
+arguments, resolves the options, and hands the work to an engine:
+
+\begitems
+* \code{options} checks options and resolves them into the configuration
+  the engines use.
+* \code{extensions} defines the built-in route-context extensions.
+* \code{traversal} holds the helpers the engines share: successor
+  generation, one-at-a-time lazy mapping, and trace events.
+* \code{frontier} implements the stack and queue of lazy chunks.
+* \code{preorder} implements \code{dfs}, \code{bfs}, and the
+  breadth-first trace.
+* \code{depth-first} implements \code{postorder}, folds, and the
+  depth-first trace.
+* \code{best-first} implements \code{best-first} and its trace.
+* \code{propagation} implements \code{propagate}.
+\enditems
+
+Every function in \code{search} takes the qualified name of the public
+function that was called, so that errors name what the user wrote, and
+a~flag that selects the trace. A~search and its trace thus share their
+argument checks and their configuration; they differ only in what the engine
+is asked to yield. Namespaces under \code{state-space.internal} are not part
+of the public API.
 
 \begingroup
 \typosize[8/9]
 \ttline=-2
-\directlua{state_space_excerpt_range("src/state_space/core.clj", "visits")}
-\verbinput \hisyntax{clojure}\vitt{src/state_space/core.clj} (\the\sourcefirstline-\the\sourcelastline) src/state_space/core.clj
+\verbinput \hisyntax{clojure}\vitt{src/state_space/internal/search.clj} (1-) src/state_space/internal/search.clj
 \endgroup
 
-\secc Preparing a search
+\secc Options, visits, and transitions
 
-The \code{search-options} helper resolves shared graph-search defaults and
-configures a~visit-preparation function once at the start of an algorithm.
-A~default-decoded transition already has the base visit's exact shape and
-is reused before applying extensions. Custom decoders supply only the
-destination to a~new base visit; other edge fields are available to
-extensions but do not become visit context automatically.
-The space is called
-with the projected visit, and \code{:expand?} can make a visit a leaf without
-removing it from the results. Decoding then gives each raw successor a
-uniform transition-map shape. The local \code{map-lazy} helper delays its
-mapping function one item at a time when initializing starts.
+Options are handled in two steps. \code{validate} runs when an operation is
+called: it rejects unknown keys, naming the operations a~key does belong to,
+checks the shape of each value, and drops \code{nil} values so that
+\code{nil} uniformly means the default. \code{prepare} then turns the
+validated options into the configuration map every engine receives. The
+engines never read the user's options directly.
+
+The configuration contains the callbacks with their defaults applied and
+four derived values. \code{:initialize} builds a~starting visit from a~state
+by running the \code{:start} callbacks; \code{:prepare-visit} builds
+a~candidate visit from its parent and a~transition by running the
+\code{:next} callbacks. Both merge each callback's result by key and value
+into the visit, in extension order, and check that the result is a~map and
+that \code{:state} was left alone. A~transition from the default decoder
+already has the shape of a~visit and is reused as the candidate; custom
+decoders supply only the destination to a~new base visit, so edge fields
+are available to extensions but do not become visit context by themselves.
+
+The deduplication policy is resolved into the other two values, so the
+engines do not know the policies by name. \code{:global-key} is the visit
+key when each key is visited once per search, and \code{nil} otherwise;
+an engine that receives it keeps a~set of seen keys. \code{:refine} is
+present when each key may occur once per path: it takes a~parent and
+a~candidate and returns \code{nil} when the candidate's key already occurs
+on the parent's route. The keys of a~route travel as metadata on its visits,
+so they control pruning without becoming part of the public visit or of its
+equality. With \code{:dedupe :none} both values are \code{nil}.
+
+Decoders are wrapped so that their results are checked: a~function must
+return a~map containing \code{:state}, and a~vector of field names decodes
+tuples of exactly that length, building pairs and triples directly.
 
 \begingroup
 \typosize[8/9]
 \ttline=-2
-\directlua{state_space_excerpt_range("src/state_space/core.clj", "preparing-search")}
-\verbinput \hisyntax{clojure}\vitt{src/state_space/core.clj} (\the\sourcefirstline-\the\sourcelastline) src/state_space/core.clj
+\verbinput \hisyntax{clojure}\vitt{src/state_space/internal/options.clj} (1-) src/state_space/internal/options.clj
+\endgroup
+
+The built-in extensions are ordinary extensions built with
+\code{accumulate}. \code{state-space.core} publishes these same values, so
+\code{best-first} can recognize a~\code{distance} extension the caller
+already listed and avoid adding it twice.
+
+\begingroup
+\typosize[8/9]
+\ttline=-2
+\verbinput \hisyntax{clojure}\vitt{src/state_space/internal/extensions.clj} (1-) src/state_space/internal/extensions.clj
 \endgroup
 
 \secc Lazy work and frontiers
@@ -1344,7 +1404,7 @@ mapping function one item at a time when initializing starts.
 The results of the searches are lazy, but laziness here does not promise that
 exactly one callback or successor is processed for each requested result.
 \code{map-lazy} and \code{keep-lazy} invoke their callbacks one item at a
-time; they prepare start visits and candidates in the shared entry-only
+time; they prepare start visits and candidates in the pre-order
 traversal. The space itself controls how its successors are produced, so
 requesting one raw successor may realize several values from a chunked input,
 even though the search decodes and prepares candidates incrementally.
@@ -1353,31 +1413,9 @@ must examine all successors of the expanded visit before it can choose the
 next visit by priority.
 Propagation updates are processed one state at a time, but all of that
 state's successors are joined before its progress record is returned.
-Its initial record does not require constructing the worklist; that is
-deferred until the first processing record is requested.
 
-BFS keeps pending work in a~queue of lazy chunks, taking the oldest chunk
-first. It consumes items from the current chunk in order, so successors
-retain their order without first being flattened into one collection.
-Successor generation itself is delayed until the chunk is consumed.
-Earlier chunks can therefore supply visits without expanding those visits
-or requesting work from later chunks. Entry-only DFS uses the same chunk
-mechanics with a~stack, taking the newest chunk first. DFS with exit or event
-output instead keeps lifecycle frames to preserve each active parent's
-continuation and return boundary.
-
-\begingroup
-\typosize[8/9]
-\ttline=-2
-\verbinput \hisyntax{clojure}\vitt{src/state_space/internal/frontier.clj} (1-) src/state_space/internal/frontier.clj
-\endgroup
-
-\secc Traversal engines and lifecycle
-
-\code{state-space.internal.traversal} contains the shared visit and event
-helpers used by the search loops. It centralizes start initialization,
-successor handling, and event-map construction so each algorithm exposes
-consistent visit snapshots without leaking event fields into route data.
+The same file defines the trace events. The possible decisions about
+a~candidate are constants, so reporting one allocates only the event itself.
 
 \begingroup
 \typosize[8/9]
@@ -1385,79 +1423,83 @@ consistent visit snapshots without leaking event fields into route data.
 \verbinput \hisyntax{clojure}\vitt{src/state_space/internal/traversal.clj} (1-) src/state_space/internal/traversal.clj
 \endgroup
 
-\code{explore} shares the lean preorder mechanics between ordinary DFS,
-BFS, and simple paths: pop and optionally deduplicate a~visit, yield it,
-then lazily prepare its successors. Stack or queue operations define the
-order. No lifecycle frames, fold accumulators, or event wrappers are
-allocated on this path.
-
-\code{depth-first} uses this path for ordinary pre-order output and the
-complete engine for post-order or event output. The shared
-\code{depth-first-output} helper validates \code{:visit-order} for DFS and
-simple paths, independently of diagnostics: event output always selects
-the full chronological trace. The complete engine tracks returns and
-supports bottom-up folds; \code{postorder} uses it for completed visits,
-with or without a~fold.
-Explicit frames represent entering a~visit and resuming its parent; exit
-selection avoids constructing event maps when only completed visits are
-requested. The stack-safe lifecycle engine is kept in
-\code{state-space.internal.depth-first}; its loop handles starts, candidate
-decisions, child completion, fold steps, and exit events without recursive
-calls for each graph edge.
-
-BFS event mode uses \code{breadth-first-events}, a~queue loop whose items
-distinguish candidate-event snapshots, pending visits, and expansion markers.
-It emits a~candidate event as soon as the candidate is queued; the pending
-visit later emits \code{:enter} or \code{:skip} when dequeued. Successor chunks
-yield the event and pending visit incrementally, followed by an expansion
-marker when exhausted. This keeps event branching out of ordinary per-visit
-traversal and preserves incremental behavior for infinite chunks. Route
-visits stay separate from event envelopes.
-
-\code{simple-paths} replaces global deduplication with a~per-route
-refinement. The route's identity keys live in metadata, so they control
-pruning without becoming part of the public visit. Without a~fold,
-\code{depth-first-complete} retains only seen keys and pending frames, not
-a~cache of completed visits. Rejected arrivals loop without recursive stack
-growth. Both execution paths use the same route preparation, identity, and
-path-refinement helpers; output equivalence is tested across all three-state
-directed graphs.
+BFS keeps pending work in a~queue of lazy chunks, taking the oldest chunk
+first. It consumes items from the current chunk in order, so successors
+retain their order without first being flattened into one collection.
+Successor generation itself is delayed until the chunk is consumed.
+Earlier chunks can therefore supply visits without expanding those visits
+or requesting work from later chunks. DFS uses the same chunk
+mechanics with a~stack, taking the newest chunk first.
 
 \begingroup
 \typosize[8/9]
 \ttline=-2
-\directlua{state_space_excerpt_range("src/state_space/core.clj", "shared-traversal")}
-\verbinput \hisyntax{clojure}\vitt{src/state_space/core.clj} (\the\sourcefirstline-\the\sourcelastline) src/state_space/core.clj
+\verbinput \hisyntax{clojure}\vitt{src/state_space/internal/frontier.clj} (1-) src/state_space/internal/frontier.clj
 \endgroup
 
-\secc Post-order view and bottom-up evaluation
+\secc Pre-order traversal
 
-\code{postorder} selects the exit view of \code{depth-first} and optionally
-enables its fold evaluation layer. Compact vector frames store the
-operation, visit, identity key, accumulator, remaining successors, and
-optional awaited edge. An inner loop handles already-known successors
-without allocating frames for them. Lazy boundaries defer successor
+\code{explore} is the lean loop behind \code{dfs} and \code{bfs}: pop
+a~pending visit, skip it if its key was seen, otherwise yield it and push
+the lazy chunk of its candidates. Stack or queue operations define the
+order. A~candidate is created only when its chunk reaches it, which is also
+when its key is checked; no lifecycle frames, fold accumulators, or events
+are allocated on this path. Under \code{:dedupe :path} the chunk drops the
+candidates that \code{:refine} rejects.
+
+The breadth-first trace uses the same queue of chunks, but each queued item
+keeps the edge that produced it. When an item is popped the decision about
+it is made and reported, and an accepted visit is entered immediately
+afterwards. Removing the events from that sequence leaves exactly the visits
+of \code{bfs}.
+
+\begingroup
+\typosize[8/9]
+\ttline=-2
+\verbinput \hisyntax{clojure}\vitt{src/state_space/internal/preorder.clj} (1-) src/state_space/internal/preorder.clj
+\endgroup
+
+\secc Depth-first completion and folds
+
+Reporting a~visit after its successors requires knowing when the traversal
+returns to it. \code{complete} therefore keeps explicit frames for the
+suspended ancestors of the active visit, instead of the chunk stack of
+\code{dfs}. It serves \code{postorder}, with or without a~fold, and the
+depth-first traces of both \code{dfs} and \code{postorder}; tests check on
+every three-state graph that the entries of that trace are the visits of
+\code{dfs}.
+
+The loop handles starts, candidate decisions, child completion, fold steps,
+and exits without a~recursive call for each edge, so the depth of a~space
+never grows the JVM stack. When only completed visits are requested, the
+inner loop descends and returns without allocating a~lazy sequence per
+step; when tracing, each event is followed by a~lazy boundary so that
+consumption can stop after any event. Lazy boundaries also defer successor
 generation after entry and parent folding after a~child's exit.
-Pending frames form a~sequence stack, with lazily initialized starts at
-its tail. No chunk frontier is needed.
-When folding, \code{known} stores the first visit for each key and replaces
-it at completion. The reserved \code{:value} field distinguishes a~
-completed result from an active visit, including results of \code{nil} or
-\code{false}; no separate completion set is needed.
-When a child finishes, its parent's fold step incorporates the completed
-successor view into a~private accumulator. There is no implicit
-processed-child collection.
+
+Without a~fold, \code{known} is the set of entered keys, or absent when
+keys are not deduplicated per search. With a~fold that shares results,
+\code{known} maps each key to its first visit and replaces it at completion
+with the visit carrying its \code{:value}. The reserved \code{:value} field
+therefore distinguishes a~completed result from an active visit, including
+results of \code{nil} or \code{false}; no separate completion set is needed.
+When a~child finishes, its parent's fold step incorporates the completed
+successor view into the parent's accumulator, which lives in the parent's
+frame. A~rejected candidate is not entered, but a~fold still sees its edge:
+the view is the visit known for its key, or, under \code{:dedupe :path}, the
+candidate that would close a~cycle on the current route. Under
+\code{:dedupe :path} and \code{:none} nothing is remembered, so each
+occurrence is evaluated separately and completed visits can be collected as
+soon as their parent has consumed them.
+
 Optional \code{:descend} merges fields from the current accumulator into
 the next prepared child before its key is calculated; it changes neither
-the parent route visit nor the cached child of a~different key.
-The same state-only transition reuse applies here. Attributed transitions
-keep their edge fields in \code{:via}, not in the visit itself.
+the parent visit nor the cached child of a~different key.
 A~\code{reduced} accumulator completes the current visit before requesting
 another of its transitions; \code{:finish} receives its unwrapped value.
-A~chunked source may nevertheless realize multiple raw successors as one
-is consumed. If initialization returns \code{reduced}, the space and
+If initialization returns \code{reduced}, the space and
 expansion callbacks are not called for that visit.
-Remaining successors are stored raw and decoded directly by the loop
+Remaining successors are stored raw and decoded by the loop
 after the pruning check, without an intermediate mapped sequence.
 
 \begingroup
@@ -1466,11 +1508,30 @@ after the pruning check, without an intermediate mapped sequence.
 \verbinput \hisyntax{clojure}\vitt{src/state_space/internal/depth_first.clj} (1-) src/state_space/internal/depth_first.clj
 \endgroup
 
+\secc Best-first traversal
+
+Best-first orders pending visits by priority, so it uses a~sorted map rather
+than BFS's chunk queue or the frames of the depth-first engine. The map's
+keys pair a~priority with an insertion counter, which makes equal priorities
+first-in, first-out. Under \code{:dedupe :search}, \code{pending} records the
+queue entry of each pending key; a~better arrival replaces that entry, so
+only one candidate per key is ever queued, and \code{settled} ensures each
+key is selected once. Under the other policies every accepted candidate is
+simply queued.
+
+\code{offer} returns the frontier itself when it rejects a~visit. The
+ordinary search needs nothing more, and reduces over the successors of
+a~selected visit without allocating a~result per edge. The trace compares
+the frontier before and after an offer to report the decision, including
+the visit that an accepted candidate displaced.
+The default cumulative-distance priority has Dijkstra's shortest-path
+behavior when edge weights are non-negative and no user extension replaces
+\code{:distance}.
+
 \begingroup
 \typosize[8/9]
 \ttline=-2
-\directlua{state_space_excerpt_range("src/state_space/core.clj", "postorder")}
-\verbinput \hisyntax{clojure}\vitt{src/state_space/core.clj} (\the\sourcefirstline-\the\sourcelastline) src/state_space/core.clj
+\verbinput \hisyntax{clojure}\vitt{src/state_space/internal/best_first.clj} (1-) src/state_space/internal/best_first.clj
 \endgroup
 
 \secc State propagation
@@ -1479,37 +1540,17 @@ Propagation uses the same projected visits and decoded transitions as the
 searches, but its worklist is organized around accumulated values per state.
 A state is requeued when joining a contribution changes its value; pending
 states are coalesced so a state already waiting in the FIFO queue is not
-queued twice. Each progress record contains a persistent snapshot of the value
+queued twice. A~state that has no value yet takes its first contribution
+unchanged, which is why no identity element for the join is needed.
+Each progress record contains a persistent snapshot of the value
 map, the processed state, and its changed destinations. The initial snapshot
-is yielded before any state is expanded.
+is yielded before any state is expanded, and the worklist is built only when
+the first processing record is requested.
 
 \begingroup
 \typosize[8/9]
 \ttline=-2
-\directlua{state_space_excerpt_range("src/state_space/core.clj", "propagation")}
-\verbinput \hisyntax{clojure}\vitt{src/state_space/core.clj} (\the\sourcefirstline-\the\sourcelastline) src/state_space/core.clj
-\endgroup
-
-\secc Best-first traversal
-
-Best-first orders pending visits by priority, so it uses a~sorted map rather
-than BFS's chunk queue or DFS's lifecycle frames. \code{queued} records the
-queue position for each pending visit key; a better route replaces its
-previous queue entry, so only one candidate per key remains pending.
-\code{settled} ensures each key is emitted once. A monotonically increasing
-sequence number makes equal priorities stable in insertion order. The default
-cumulative-distance priority has Dijkstra's shortest-path behavior when edge
-weights are non-negative and no user extension replaces \code{:distance}.
-In event mode, each start or edge candidate is reported when the queue
-decision is made, including whether it was scheduled, improved, or discarded.
-Selected visits then emit \code{:enter}; their \code{:expand} event follows
-relaxation and precedes selection of the next queue item.
-
-\begingroup
-\typosize[8/9]
-\ttline=-2
-\directlua{state_space_excerpt_range("src/state_space/core.clj", "best-first")}
-\verbinput \hisyntax{clojure}\vitt{src/state_space/core.clj} (\the\sourcefirstline-\the\sourcelastline) src/state_space/core.clj
+\verbinput \hisyntax{clojure}\vitt{src/state_space/internal/propagation.clj} (1-) src/state_space/internal/propagation.clj
 \endgroup
 
 \sec Acknowledgments and further reading

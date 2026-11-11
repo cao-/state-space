@@ -52,7 +52,7 @@
      :scale (format "%d x %d" side side)
      :expected expected
      :library #(->> (search/bfs neighbors [start]
-                                {:extensions [search/depth-extension]})
+                                {:extensions [search/depth]})
                     (filter (fn [visit] (= goal (:state visit))))
                     first
                     :depth)
@@ -109,7 +109,7 @@
                      (search/dfs (fn [node]
                                    (when (branch? node) (children node)))
                                  [0]
-                                 {:visit-key nil}))
+                                 {:dedupe :none}))
      :direct direct}))
 
 (defn- weighted-grid-neighbors [side blocked-column [x y]]
@@ -167,14 +167,13 @@
         start [0 middle]
         goal [(dec side) middle]
         neighbors #(weighted-grid-neighbors side middle %)
-        decode-edge (fn [[state weight]] {:state state :weight weight})
         expected (direct-weighted-grid-distance neighbors start goal)]
     {:name (str "weighted-grid-shortest-path-" side)
      :label (format "Weighted grid least-cost route, %d x %d" side side)
      :scale (format "%d x %d" side side)
      :expected expected
      :library #(->> (search/best-first neighbors [start]
-                                       {:decode-edge decode-edge})
+                                       {:decode-edge [:state :weight]})
                     (filter (fn [visit] (= goal (:state visit))))
                     first
                     :distance)
@@ -199,7 +198,6 @@
         start [0 middle]
         goal [(dec side) middle]
         neighbors #(heuristic-neighbors side %)
-        decode-edge (fn [[state weight]] {:state state :weight weight})
         expected (direct-weighted-grid-distance neighbors start goal)]
     {:name (str "a-star-comb-graph-" side)
      :label (format "A* comb graph (%d spine states)" side)
@@ -207,10 +205,9 @@
      :expected expected
      :library #(->> (search/best-first
                      neighbors [start]
-                     {:decode-edge decode-edge
-                      :extensions [search/distance-extension]
-                      :priority (fn [{:keys [state distance]}]
-                                  (+ distance (manhattan-distance state goal)))})
+                     {:decode-edge [:state :weight]
+                      :heuristic (fn [{:keys [state]}]
+                                   (manhattan-distance state goal))})
                     (filter (fn [visit] (= goal (:state visit))))
                     first
                     :distance)
@@ -293,7 +290,7 @@
                         [{:state destination :value value}]))
                     initial
                     {:project identity :decode-edge identity
-                     :bottom #{} :join set/union})
+                     :join set/union})
                    last
                    :values)
      :direct #(direct-propagate graph initial)}))
@@ -326,8 +323,9 @@
      :scale (format "%d stages / %d routes"
                     depth (bit-shift-left 1 depth))
      :expected expected
-     :library #(->> (search/simple-paths space [0]
-                                         {:extensions [search/path-extension]})
+     :library #(->> (search/dfs space [0]
+                                {:dedupe :path
+                                 :extensions [search/path]})
                     (filter (fn [{:keys [state]}] (= goal state)))
                     (mapv :path))
      :direct direct}))
@@ -385,7 +383,7 @@
      :library #(-> (search/propagate
                     space {0 #{}}
                     {:project identity :decode-edge identity
-                     :bottom #{} :join set/union})
+                     :join set/union})
                    last
                    :values)
      :direct direct}))

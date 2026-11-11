@@ -1,66 +1,14 @@
 # State-space
 
-State-space exploration for Clojure, with depth-first, breadth-first,
-simple-path, post-order traversal, and best-first search plus worklist-based
-state propagation over explicit or generated state spaces.
+Lazy search over graphs and generated state spaces, for Clojure.
 
-Searches return visits as lazy sequences, so you can inspect intermediate
-results and use ordinary Clojure sequence operations to select, transform,
-or consume only a prefix instead of requesting only a final answer.
+You describe a problem as states and a function that gives the successors of
+a state. State-space supplies the traversal: depth-first and breadth-first
+search, best-first search (Dijkstra's algorithm and A*), post-order traversal
+with bottom-up folds, and fixed-point propagation.
 
-The [State-space documentation PDF](https://github.com/cao-/state-space/releases/latest/download/state-space.pdf)
-describes the algorithms and API. The companion
-[Worked examples PDF](https://github.com/cao-/state-space/releases/latest/download/worked-examples.pdf)
-applies them to a range of problems.
-
-Both PDFs are built from the documentation sources in this repository:
-[state-space.tex](state-space.tex) and
-[worked-examples.tex](worked-examples.tex).
-
-## When to use it
-
-A small, finite tree walk may be clearer as a recursive function. A
-dynamic program with an obvious evaluation order may be clearer as a
-`reduce`. You do not need this library just to iterate over values.
-
-State-space is useful when you want to describe the successors and the
-problem-specific computation without also implementing the traversal
-machinery:
-
-- Search generated states for a goal, with deduplication and optional
-  route information, consuming only as much of the search as you need.
-- Compute shared subproblems bottom-up with memoization and stack safety,
-  discovering their evaluation order from the successor relation.
-- Join information from different routes and revisit affected states until
-  it stabilizes, including through cycles.
-
-## Installation
-
-The library requires Java 21 or newer. CI tests on Java 21 and Java 25.
-
-Add the library to your `deps.edn` dependencies:
-
-```clojure
-{:deps
- {org.clojars.cao/state-space {:mvn/version "0.5.0"}}}
-```
-
-The examples below describe the source in this checkout. To use it from
-another project, replace `{:mvn/version "0.5.0"}` with
-`{:local/root "../state-space"}`, adjusting the path to your checkout.
-Use the documentation attached to a release when using its published artifact.
-
-## API stability
-
-The public API is still evolving before 1.0.0. Releases may include breaking
-changes to functions, options, callback contracts, or event shapes. Pin the
-version you have tested and review the release notes before upgrading; the
-documentation attached to each release describes that version's API.
-
-## Quick start
-
-Pass an adjacency map and a collection of starting states to a search. Visits
-are maps containing `:state`:
+Every search returns a lazy sequence of plain maps, so finding a goal, taking
+a prefix, or collecting results is ordinary sequence code:
 
 ```clojure
 (require '[state-space.core :as ss])
@@ -71,276 +19,390 @@ are maps containing `:state`:
    :right [:goal]
    :goal  []})
 
-(mapv :state (ss/bfs graph [:start]))
-;; => [:start :left :right :goal]
-```
-
-Use ordinary sequence functions to select results. Add an extension when
-you need route information—for example, the path to a goal:
-
-```clojure
 (first (filter #(= :goal (:state %))
-               (ss/bfs graph [:start]
-                       {:extensions [ss/path-extension]})))
+               (ss/bfs graph [:start] {:extensions [ss/path]})))
 ;; => {:state :goal, :path [:start :left :goal]}
 ```
 
-`bfs` reports `:goal` once, on its first arrival. To list every route that
-does not repeat a state, use `simple-paths`:
+## Documentation
+
+- This README introduces every operation and option.
+- The [State-space guide (PDF)](https://github.com/cao-/state-space/releases/latest/download/state-space.pdf)
+  explains the algorithms, their guarantees, and the implementation.
+- The [Worked examples (PDF)](https://github.com/cao-/state-space/releases/latest/download/worked-examples.pdf)
+  solve nearly fifty problems with the library.
+- Docstrings are the reference: start with `(doc state-space.core)`.
+
+Both PDFs are built from [state-space.tex](state-space.tex) and
+[worked-examples.tex](worked-examples.tex). Every example in this README and
+in both documents is run by the test suite.
+
+## Installation
+
+Add the library to your `deps.edn`:
 
 ```clojure
-(->> (ss/simple-paths graph [:start] {:extensions [ss/path-extension]})
-     (filter #(= :goal (:state %)))
-     (mapv :path))
-;; => [[:start :left :goal] [:start :right :goal]]
+{:deps
+ {org.clojars.cao/state-space {:mvn/version "0.5.0"}}}
 ```
 
-For route occurrences in completion order, request post-order directly:
+This README describes the source in this repository, which is ahead of the
+latest release; [CHANGELOG.md](CHANGELOG.md) lists the differences. To use the
+source directly, depend on `{:local/root "../state-space"}` or a Git
+coordinate instead. The documents attached to a release describe that release.
+
+The library has no dependencies besides Clojure. It is tested with Clojure
+1.12 on Java 21 and 25.
+
+## The model
+
+- A **state** is any value from your problem: a keyword, a board, a pair such
+  as `[location fuel]`.
+- A **space** is anything you can call with a state to get its successors: an
+  adjacency map or a function. `nil` or a missing map entry means no
+  successors.
+- A search takes a space and a **collection of starting states**. It returns
+  **visits**: maps with `:state`, plus whatever route context you ask for.
 
 ```clojure
-(->> (ss/simple-paths graph [:start]
-                      {:visit-order :postorder
-                       :extensions [ss/path-extension]})
-     (filter #(= :goal (:state %)))
-     (mapv :path))
-;; => [[:start :left :goal] [:start :right :goal]]
+(map :state (ss/dfs graph [:start]))
+;; => (:start :left :goal :right)
+
+(defn tree-children [n]
+  [(* 2 n) (inc (* 2 n))])
+
+(map :state (take 5 (ss/bfs tree-children [1])))
+;; => (1 2 3 4 5)
 ```
 
-When available moves depend on more than location, include that information
-in the state. For example, `[:junction 3]` could represent a vehicle at a
-junction with three units of fuel remaining: reaching the same junction
-with less fuel may allow different onward moves. Extensions carry route
-information such as paths and distances; they are not required for every
-search.
+Starting states always come as a collection, also when there is one. To
+start from the state `[0 0]`, pass `[[0 0]]`.
 
-Choose an algorithm based on the result you need:
+Put whatever decides the future moves into the state itself. If the roads a
+vehicle can take depend on its remaining fuel, `[junction fuel]` is the
+state; arriving at the same junction with different fuel is then a different
+position without any further configuration.
 
-- `dfs` explores depth-first; it does not minimize route length.
-  Use `:visit-order :postorder` for completed visits instead of entry visits.
-- `bfs` finds states in the fewest transitions when all transitions have
-  equal cost.
-- `best-first` orders visits by cumulative cost by default (Dijkstra's
-  algorithm); edge weights must be non-negative for its shortest-path
-  guarantee.
-- `simple-paths` enumerates routes without repeating a state on a route.
-  Use `:visit-order :postorder` to return each route occurrence after its
-  descendants, without wrapping results as diagnostic events.
-- `postorder` visits successors before their parents, useful for dependency
-  ordering and memoized bottom-up computations. Its optional `:fold` combines
-  child results incrementally and can skip remaining children once a result
-  is known.
-- `propagate` repeatedly joins information arriving at states until the
-  worklist (the queue of states still to process) is empty.
+## Operations
 
-See the [State-space documentation](https://github.com/cao-/state-space/releases/latest/download/state-space.pdf)
-for the full API, options, and algorithm assumptions. The
-[Worked examples](https://github.com/cao-/state-space/releases/latest/download/worked-examples.pdf)
-show these operations applied to concrete problems.
+| Operation | Returns | Use it to |
+|-----------|---------|-----------|
+| `dfs` | visits depth-first, each before its successors | reach or enumerate states when the length of the route does not matter |
+| `postorder` | visits depth-first, each after its successors | order dependencies, or compute a value for each state from its successors with `:fold` |
+| `bfs` | visits with the fewest transitions first | find shortest routes when every transition costs the same |
+| `best-first` | visits with the lowest priority first | find least-cost routes (Dijkstra's algorithm), guide the search with `:heuristic` (A*), or order by your own `:priority` |
+| `propagate` | progress records | join information that flows through a space, including around cycles, until nothing changes |
+
+The four searches share one call shape, `(search space starts options)`, and
+the options below. `propagate` takes a map of initial values instead of
+starting states.
+
+## Options
+
+All options are optional, and `nil` means the default. Callbacks receive the
+whole visit.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `:extensions` | none | Ordered collection of extensions that add route context to visits: `ss/path`, `ss/depth`, `ss/trail`, `ss/distance`, or your own. |
+| `:decode-edge` | successor is the state | Turns each successor the space returns into a transition: a map with the destination `:state` and any edge data. A function, or a vector of field names such as `[:state :weight]` for successors that are tuples. |
+| `:visit-key` | `:state` | Says which visits count as the same position. |
+| `:dedupe` | `:search` | How often a key may be visited: `:search` once in the whole search, `:path` once on each route, `:none` without limit. |
+| `:expand?` | always | Predicate; a visit it rejects is still returned, but its successors are not requested. |
+| `:project` | `:state` | What the space is called with. Use `identity` for a space that reads the whole visit. |
+
+`postorder` adds `:fold`; `best-first` adds `:heuristic` and `:priority`;
+`propagate` requires `:join` and accepts `:decode-edge`, `:expand?`, and
+`:project`.
+
+## Route context
+
+Extensions carry information along each route and add it to the visits:
+
+```clojure
+(ss/dfs graph [:start] {:extensions [ss/depth ss/path]})
+;; => ({:state :start, :depth 0, :path [:start]}
+;;     {:state :left, :depth 1, :path [:start :left]}
+;;     {:state :goal, :depth 2, :path [:start :left :goal]}
+;;     {:state :right, :depth 1, :path [:start :right]})
+```
+
+| Extension | Adds |
+|-----------|------|
+| `ss/path` | `:path`, the states from the start to the visit |
+| `ss/depth` | `:depth`, the number of transitions from the start |
+| `ss/trail` | `:trail`, the transitions from the start, with their edge data |
+| `ss/distance` | `:distance`, the sum of the transitions' `:weight` (one when absent) |
+
+`ss/accumulate` builds an extension that carries one value. It takes the
+visit field, a function giving the value at a start, and a function giving
+the next value from the previous one and the transition:
+
+```clojure
+(def fuel
+  (ss/accumulate :fuel
+                 (constantly 10)
+                 (fn [fuel transition] (- fuel (:cost transition)))))
+
+(ss/dfs {:camp [[:ridge 3]] :ridge [[:peak 4]]} [:camp]
+        {:decode-edge [:state :cost]
+         :extensions [fuel]})
+;; => ({:state :camp, :fuel 10} {:state :ridge, :fuel 7} {:state :peak, :fuel 3})
+```
+
+`:decode-edge [:state :cost]` reads each successor `[:ridge 3]` as the
+transition `{:state :ridge :cost 3}`. Edge data stays on the transition:
+extensions decide what becomes part of a visit.
+
+In general an extension is a map with optional `:start` and `:next`
+callbacks, each returning the fields to add to the visit being built:
+
+```clojure
+(def came-from
+  {:start (fn [visit] {:from nil})
+   :next  (fn [parent transition visit] {:from (:state parent)})})
+
+(map (juxt :state :from) (ss/bfs graph [:start] {:extensions [came-from]}))
+;; => ([:start nil] [:left :start] [:right :start] [:goal :left])
+```
+
+Limit a search with `:expand?`, which sees this context:
+
+```clojure
+(map :state (ss/bfs tree-children [1]
+                    {:extensions [ss/depth]
+                     :expand? #(< (:depth %) 2)}))
+;; => (1 2 3 4 5 6 7)
+```
+
+## Identity and deduplication
+
+`:visit-key` says when two visits are the same position; by default, when
+they have the same state. `:dedupe` says how often a position may be
+visited. With the default, `:search`, each one is visited once: `dfs` and
+`bfs` keep its first arrival, and `best-first` the one with the best
+priority. That is what makes searches on graphs with cycles end.
+
+`:dedupe :path` only forbids repeating a position along a route, so every
+simple path is explored:
+
+```clojure
+(->> (ss/dfs graph [:start] {:dedupe :path :extensions [ss/path]})
+     (filter #(= :goal (:state %)))
+     (map :path))
+;; => ([:start :left :goal] [:start :right :goal])
+```
+
+`:dedupe :none` visits every walk, like `tree-seq` on a tree. On a space
+with cycles it needs a bound such as `:expand?`.
+
+Use `:visit-key` when positions are told apart by more, or by less, than
+the state. Here a state may be visited once at each depth:
+
+```clojure
+(map (juxt :state :depth)
+     (ss/dfs {:a [:b :c] :b [:c] :c []} [:a]
+             {:extensions [ss/depth]
+              :visit-key (juxt :state :depth)}))
+;; => ([:a 0] [:b 1] [:c 2] [:c 1])
+```
 
 ## Least-cost routes
 
-When transitions have different costs, use `best-first` to find the cheapest
-route rather than the one with the fewest steps. Decode each edge into a
-transition map with its destination and weight:
+`best-first` orders visits by `:distance`, the sum of the weights of their
+transitions. Give the transitions a `:weight` with `:decode-edge`:
 
 ```clojure
-(def weighted-graph
+(def roads
   {:start [[:goal 10] [:via 2]]
    :via   [[:goal 3]]})
 
 (first (filter #(= :goal (:state %))
-               (ss/best-first weighted-graph [:start]
-                              {:decode-edge (fn [[state weight]]
-                                              {:state state :weight weight})
-                               :extensions [ss/path-extension]})))
+               (ss/best-first roads [:start]
+                              {:decode-edge [:state :weight]
+                               :extensions [ss/path]})))
 ;; => {:state :goal, :distance 5, :path [:start :via :goal]}
 ```
 
-By default, `best-first` adds cumulative `:distance` and uses it as the
-priority (Dijkstra's algorithm). The two-step route costs 5, less than the
-direct edge's 10. Weights must be finite and non-negative for this
-shortest-path guarantee. User extensions run afterward and can replace
-`:distance`, changing the default ordering.
+This is Dijkstra's algorithm, so weights must not be negative. With
+`:dedupe :path`, the same search lists every route from the cheapest to the
+most expensive:
 
-For a custom `:priority`, return values that are mutually comparable so the
-search can order pending visits.
+```clojure
+(->> (ss/best-first roads [:start]
+                    {:decode-edge [:state :weight]
+                     :dedupe :path
+                     :extensions [ss/path]})
+     (filter #(= :goal (:state %)))
+     (map (juxt :path :distance)))
+;; => ([[:start :via :goal] 5] [[:start :goal] 10])
+```
+
+`:heuristic` estimates the cost remaining from a visit. The search then
+orders by distance plus estimate, which is A*:
+
+```clojure
+(def remaining {:start 4, :via 3, :goal 0})
+
+(map (juxt :state :distance)
+     (ss/best-first roads [:start]
+                    {:decode-edge [:state :weight]
+                     :heuristic (comp remaining :state)}))
+;; => ([:start 0] [:via 2] [:goal 5])
+```
+
+For any other order, `:priority` replaces the default one. The search then
+adds no `:distance`: list the extensions your priority reads. This finds the
+route whose worst road is the best possible:
+
+```clojure
+(def worst-road
+  (ss/accumulate :worst (constantly 0)
+                 (fn [worst transition] (max worst (:weight transition)))))
+
+(first (filter #(= :goal (:state %))
+               (ss/best-first roads [:start]
+                              {:decode-edge [:state :weight]
+                               :extensions [worst-road ss/path]
+                               :priority :worst})))
+;; => {:state :goal, :worst 3, :path [:start :via :goal]}
+```
 
 ## Bottom-up computations
 
-A fold computes a parent's result from its children's results. Initialize
-an accumulator (the running result) for each state, then update it with each
-child's computed `:value`. The traversal reuses results for shared states
-(memoization) and handles deep searches without growing the JVM call stack:
+`postorder` returns each visit after its successors. Its `:fold` computes a
+`:value` for each visit from the values of its successors: `:init` starts an
+accumulator for a visit, and `:step` updates it with each child.
 
 ```clojure
-(ss/postorder {:root [:left :right]} [:root]
-              {:fold {:init (constantly 1)
-                      :step (fn [size child] (+ size (:value child)))}})
-;; => ({:state :left :value 1} {:state :right :value 1}
-;;     {:state :root :value 3})
+(ss/postorder {:app [:lib :config] :lib [:base] :config [:base]} [:app]
+              {:fold {:init (fn [{:keys [state]}] #{state})
+                      :step (fn [needed child] (into needed (:value child)))}})
+;; => ({:state :base, :value #{:base}}
+;;     {:state :lib, :value #{:lib :base}}
+;;     {:state :config, :value #{:config :base}}
+;;     {:state :app, :value #{:app :lib :config :base}})
 ```
 
-Here each state counts itself, then adds its children's counts. An optional
-`:finish` callback converts the final accumulator to the visit's `:value`;
-without it, the accumulator itself is the value.
+Shared successors such as `:base` are evaluated once and reused, and depth
+does not grow the stack, so this is memoized recursion without the recursion.
 
-To stop processing a visit's remaining children early, return the accumulator
-from `:step` wrapped with Clojure's `reduced` function—for example,
-`(reduced true)` once a match is found. Returning it from `:init` skips all
-children of that visit.
-The fold unwraps the value before applying `:finish`. This completes only
-the current visit, not the whole traversal. Child results are passed to
-`:step` one at a time, not collected into a vector unless the fold builds one.
+- Return `(reduced accumulator)` from `:init` or `:step` to finish a visit
+  without looking at its remaining successors.
+- An optional `:finish` turns the final accumulator into the `:value`.
+- Each child passed to `:step` also has `:via`, the transition that leads to
+  it, and `:back-edge?`, true when the edge returns to a visit that is still
+  being explored and therefore has no `:value` yet.
+- An optional `:descend` passes information from the accumulator down to the
+  next child, which is what alpha-beta pruning needs.
 
-Projection and identity are intentionally independent: `:project` chooses
-the input to the successor function, while `:visit-key` defines which
-arrivals the algorithm treats as equivalent. Both receive the full visit.
-A key can include relevant context or ignore fields that only record a
-witness, such as a path. For folds, a non-nil key identifies computations
-whose results can be shared, independently of what the space needs as input.
-Include route context in that key when it affects the computed result.
-Shared children are evaluated once but contribute to each incoming edge;
-use sets rather than sums to count distinct descendants. On a cycle, a
-child passed to `:step` can refer back to a visit still being explored.
-That child has `:back-edge true` and no computed `:value`.
-Handle that case explicitly, or use propagation for cyclic fixed points.
+With `:dedupe :path` or `:none`, each occurrence is evaluated on its own
+instead of once per key.
 
-## Combining information through cycles
+## Propagation
 
-Suppose capabilities flow from a database to an API, and between the API
-and a worker that depend on each other. Each service must learn all
-capabilities reaching it, not just those on its first arrival:
+`propagate` is for information that must be combined where routes meet and
+sent on again when it changes. Give it initial values and a `:join`:
 
 ```clojure
-(require '[clojure.set :as set])
-
-(def capability-flow
+(def flow
   {:database [:api]
    :api      [:worker]
    :worker   [:api]})
 
-(:values
- (last (ss/propagate capability-flow
-                     {:database #{:sql}
-                      :worker #{:jobs}}
-                     {:bottom #{}
-                      :join set/union})))
-;; => {:database #{:sql}
-;;     :api #{:sql :jobs}
-;;     :worker #{:sql :jobs}}
+(:values (last (ss/propagate flow
+                             {:database #{:sql}, :worker #{:jobs}}
+                             {:join into})))
+;; => {:database #{:sql}, :worker #{:sql :jobs}, :api #{:sql :jobs}}
 ```
 
-A visit-once traversal can miss information arriving later. `propagate`
-joins incoming sets and schedules a state again when its value changes.
-The `:join` option is the combining function, and `:bottom` is the initial value
-for a newly reached state before any contributions are combined.
-Here, propagation terminates because sets only grow within a finite set of
-capabilities on a finite graph; arbitrary joins and state spaces need not
-terminate. Each progress record exposes the current values and changes,
-so you can inspect intermediate results instead of taking only the last.
+A state reached for the first time takes the arriving value; later arrivals
+are joined with what it has. A state whose value changed is processed again,
+so information travels around the cycle between `:api` and `:worker` until
+nothing changes. The result is a lazy sequence of progress records; the last
+holds the final values. Propagation ends only if values stop changing, which
+depends on your join and your space.
 
-## Advanced: traversal output and tracing
+To transform values on the way, let the space read the value and return
+transitions with their own `:value` by passing `:project identity` and
+`:decode-edge identity`.
 
-Ordinary searches need no output options. Set `:events? true` when you want to
-observe traversal decisions; this returns a lazy stream of tagged event maps:
+## Tracing
 
-| Operation | Default output | `:events? true` |
-|-----------|---------------|-----------------|
-| `dfs`, `simple-paths` | Pre-order visits | Candidate decisions and visit entry/return events |
-| `bfs`, `best-first` | Ordinary visits | Candidate decisions and visit entry/expansion events |
-| `postorder` | Completed visits | The shared DFS event stream |
-| `propagate` | Bare progress records | Progress records wrapped in event envelopes |
-
-Without it, each operation returns ordinary results. `dfs` and `simple-paths`
-accept `:visit-order :postorder` for completion-order results without diagnostic
-events. `postorder` is the convenient post-order operation and additionally
-supports bottom-up folds; `dfs` does not accept `:fold`.
+`state-space.trace` has the same four searches. They take the same arguments
+and return the steps of the search as events instead of its visits:
 
 ```clojure
-(mapv :state (ss/dfs graph [:start] {:visit-order :postorder}))
-;; => [:goal :left :right :start]
+(require '[state-space.trace :as trace])
+
+(map (juxt :event (comp :state :visit))
+     (trace/dfs {:root [:left :right]} [:root]))
+;; => ([:start :root] [:enter :root]
+;;     [:edge :left] [:enter :left] [:exit :left]
+;;     [:edge :right] [:enter :right] [:exit :right]
+;;     [:exit :root])
 ```
+
+`:start` and `:edge` events report each candidate with `:accepted?`, and a
+`:reason` when it is rejected:
 
 ```clojure
-(mapv (fn [{:keys [phase visit]}] [(:state visit) phase])
-      (filter #(= :visit (:event %))
-              (ss/dfs {:root [:left :right]} [:root] {:events? true})))
-;; => [[:root :enter] [:left :enter] [:left :exit]
-;;     [:right :enter] [:right :exit] [:root :exit]]
+(filter :reason (trace/bfs graph [:start]))
+;; => ({:event :edge, :from {:state :right}, :transition {:state :goal},
+;;      :visit {:state :goal}, :accepted? false, :reason :already-visited})
 ```
 
-Every event has an `:event` key. `:visit` records contain `:phase` and a
-nested `:visit` map; `:candidate` records describe starts or decoded edges,
-including `:disposition` (`:scheduled` or `:discarded`). Edge candidates also
-include `:from` and `:transition`. Rejections have a `:reason`; best-first
-scheduled candidates include an `:effect` such as `:inserted` or
-`:improved-pending`. A propagation event wraps its existing record under
-`:record`.
+The `:enter` events are exactly the visits that `dfs`, `bfs`, and
+`best-first` return; the `:exit` events of `trace/dfs` and `trace/postorder`
+are the visits of `postorder`.
 
-Visit phases are output-only and never enter traversal callbacks:
+## Checked options
 
-- `:enter`: a visit is accepted for processing; in BFS and best-first it is
-  emitted when selected, not when first queued.
-- `:exit`: depth-first exploration returns under cycle and pruning rules.
-- `:expand`: BFS or best-first has handled the immediate outgoing transitions,
-  **not** completed descendants. BFS can accept children before this marker;
-  best-first emits it before selecting another visit.
-- `:skip`: a queued BFS candidate is rejected at dequeue time, for example
-  because an equivalent visit was already accepted.
+Arguments are checked when you call an operation, before anything runs. An
+unknown option, a value of the wrong shape, or starting states that are not
+a collection throw an `ExceptionInfo`. Its data name the `:function` and the
+`:option` (or `:argument`) at fault:
 
-In DFS, immediate duplicate/path-repeat rejection appears as a discarded
-candidate; the traversal does not emit a separate `:skip` visit event. BFS
-emits a `:scheduled` candidate when it is queued, then may emit a later
-`:skip` visit if the candidate is a duplicate when dequeued. Best-first emits
-the candidate when it decides whether to enqueue, improve, or discard it.
-Thus a candidate event reports the decision made at that point; later visit
-events report what happens when a queued candidate is selected. Filter `:visit`
-events by `:phase` to recover lifecycle snapshots. Event records keep route
-visits unchanged and do not add event fields to callback inputs. A fold can
-cut off siblings and therefore change which candidates and visits occur. Lazy
-consumption can leave visits without completion events; infinite branches or
-successor streams may never finish. Events are observations, not cleanup
-callbacks.
+```clojure
+(try (ss/bfs graph [:start] {:extension [ss/path]})
+     (catch clojure.lang.ExceptionInfo error
+       (select-keys (ex-data error) [:function :option])))
+;; => {:function state-space.core/bfs, :option :extension}
+```
 
-## Advanced: sibling-dependent pruning
+Its message reads: *unknown option `:extension`. Supported options:
+`:decode-edge`, `:dedupe`, `:expand?`, `:extensions`, `:project`,
+`:visit-key`.*
 
-An optional fold callback, `:descend`, receives
-`[accumulator transition child]` and returns context fields to merge into the
-child after route extensions, before computing its key. It sees the parent's
-updated accumulator after earlier siblings contribute. Combined with
-`:step` and `reduced`, this enables alpha-beta pruning without mutable
-feedback from event consumers.
+What a callback returns can only be checked when it runs. A decoder result
+without `:state`, an extension that replaces `:state`, or a priority of `nil`
+fails in the same way when the search reaches it, instead of producing wrong
+visits.
 
-Initialize root context with a `:start` extension. Include descended fields
-affecting results in the visit key. In alpha-beta search, a cutoff may
-establish only a lower or upper bound on the score, not its exact value;
-that bound must not be reused as an exact score under different search
-bounds. The worked examples contain a complete
-alpha-beta problem and explain this distinction. A recursive solution may be
-shorter for a small tree; folds supply stack safety and contextual memoization.
+## When not to use it
 
-## Option reference
+A small tree walk may be clearer as a recursive function, and a dynamic
+program with an obvious evaluation order as a `reduce`. State-space earns its
+place when you want to describe successors and a computation without also
+writing the traversal: deduplication, laziness, route context, stack safety,
+and revisiting through cycles.
 
-The graph searches share `:project`, `:expand?`, `:decode-edge`, `:visit-key`,
-and `:extensions`. All searches and `propagate` accept the boolean
-`:events?` option; only `postorder` accepts `:fold`, and best-first accepts
-`:priority`. Propagation shares
-only `:project`, `:expand?`, and `:decode-edge`, with required `:bottom` and
-`:join`.
+## Development
 
-`:events?` must be a boolean, and the old `:emit` option is rejected.
-For `dfs` and `simple-paths`, `:visit-order` accepts `:preorder` (the default) or
-`:postorder`; it selects the order of ordinary visit results, while event
-streams always preserve traversal chronology. Invalid orders throw
-`ExceptionInfo`, even with events enabled. `postorder` always uses post-order;
-without a fold its ordinary results equal `dfs` with `:visit-order :postorder`.
-Post-order folds require a non-nil `:visit-key`. DFS rejects `:fold`; other
-operations without folding ignore it. Unused options are ignored.
-Traversal callbacks remain lazy; fold maps and their callbacks are checked
-when called, but other data and callback contracts are the caller's responsibility.
+```
+clojure -M:test                 # run the tests, including every documented example
+clojure -M:bench                # benchmark the public operations
+clojure -M:standard-bench       # compare with direct Clojure implementations
+```
 
-## Benchmarks
+The benchmark files document their options and workloads.
 
-Run `clojure -M:bench` for library benchmarks or
-`clojure -M:standard-bench` to compare with direct Clojure solutions. The
-benchmark files document commands and workload details.
+## API stability
+
+The API is still evolving before 1.0.0, and releases may change it. Pin the
+version you have tested and read [CHANGELOG.md](CHANGELOG.md) before
+upgrading.
+
+## License
+
+[MIT](LICENSE)
