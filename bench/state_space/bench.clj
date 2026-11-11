@@ -102,7 +102,7 @@
    {:name "propagate" :label "Propagate, balanced tree"
     :expected node-count
     :run #(count (:values
-                  (last (search/propagate graph {0 1} {:join max}))))}
+                  (last (search/propagate graph {0 1} max))))}
    {:name "dfs-trace" :label "DFS trace, balanced tree"
     :expected (* 3 node-count)
     :run #(count (trace/dfs graph [0]))}

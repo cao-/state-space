@@ -90,14 +90,16 @@
                     :else :distance))
        trace?))))
 
-(defn propagate [caller space initial-values options]
-  (let [{:keys [join] :as options}
-        (options/validate caller options/propagate-keys options)]
-    (when (nil? join)
-      (options/fail caller ":join is required." {:option :join}))
+(defn propagate [caller space initial-values join options]
+  (let [options (options/validate caller options/propagate-keys options)]
     (when-not (or (nil? initial-values) (map? initial-values))
       (options/fail caller
                     "initial values must be a map from states to their values."
                     {:argument :initial-values :value initial-values}))
-    (propagation/propagate space (or initial-values {})
+    (when-not (or (fn? join) (var? join) (instance? clojure.lang.MultiFn join))
+      (options/fail caller
+                    (str "join must be a function of the current value and "
+                         "a contribution.")
+                    {:argument :join :value join}))
+    (propagation/propagate space (or initial-values {}) join
                            (options/prepare caller options))))

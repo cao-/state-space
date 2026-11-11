@@ -214,7 +214,7 @@ keywords in independently reusable extensions to avoid accidental
 collisions. Two rules are enforced when a~visit is built: a~callback must
 return a~map or \code{nil}, and it must not replace \code{:state}. Bottom-up folding
 additionally reserves \code{:value} for computed fold results, and
-\code{:via} and \code{:back-edge?} for successor views; a~fold rejects
+\code{:transition} and \code{:on-path?} for successor views; a~fold rejects
 visits that already carry those fields. Section~\ref[transitions]{Route
 extensions and transition data} shows a~custom extension using all these
 inputs.
@@ -853,16 +853,18 @@ consumption resumes after yielding a~child; stopping at that child need not
 run its parent's step. Chunked input may realize extra raw successors, but
 no further transition is decoded after an early stop.
 
-Each successor view carries \code{:via}, the transition from this parent,
-and \code{:back-edge?}, true if it refers to a~visit still being explored.
-Back edges have no computed \code{:value}. This lets a~fold inspect cycles
-without following them again:
+Each successor view carries \code{:transition}, the transition from this
+parent,
+and \code{:on-path?}, true if it refers to a~visit on the current path:
+one that is still being explored, reached again by an edge that closes
+a~cycle. Such a~visit has no computed \code{:value}. This lets a~fold
+inspect cycles without following them again:
 
 \begtt \hisyntax{clojure}
 (def edge-report
   {:init (constantly [])
-   :step (fn [edges {:keys [state via back-edge?]}]
-           (conj edges [state (:kind via) back-edge?]))})
+   :step (fn [edges {:keys [state transition on-path?]}]
+           (conj edges [state (:kind transition) on-path?]))})
 
 (ss/postorder {:a [[:b :depends-on]]
                :b [[:a :depends-on]]}
@@ -874,13 +876,13 @@ without following them again:
 \endtt
 
 Post-order traversal reuses the first visit for each key, including its
-computed \code{:value}, when another parent reaches it. The \code{:via}
-field describes the edge from the current parent, even if a~different
+computed \code{:value}, when another parent reaches it. The
+\code{:transition} field describes the edge from the current parent, even if a~different
 parent first reached that state. Bottom-up computations on a~DAG can reuse
-completed successor values this way. On a~cycle, a~back edge refers to an
-unfinished visit, so a~fold must not assume every successor has
-its computed fields. Completed values may themselves be \code{nil} or
-\code{false}; use \code{:back-edge?} or the presence of \code{:value},
+completed successor values this way. On a~cycle, an edge back to the
+current path refers to an unfinished visit, so a~fold must not assume every
+successor has its computed fields. Completed values may themselves be \code{nil} or
+\code{false}; use \code{:on-path?} or the presence of \code{:value},
 not its truthiness, to distinguish unfinished results.
 Use \ref[propagation]{propagation} instead when
 information must circulate until it stabilizes. If a~result depends on its
@@ -891,8 +893,8 @@ pruning window is not automatically valid under another. Equal keys must
 identify interchangeable computations; a~later arrival does not recompute
 the cached result.
 The key must remain stable from entry through completion; do not base it
-on the computed \code{:value}. The \code{:via} and
-\code{:back-edge?} fields are supplied in successor views, not on returned
+on the computed \code{:value}. The \code{:transition} and
+\code{:on-path?} fields are supplied in successor views, not on returned
 visits. A~fold reserves all three names: a~visit that already carries one of
 them, from an extension, is rejected.
 
@@ -903,15 +905,15 @@ Under the other policies there is nothing to share: each occurrence of
 a~position is evaluated on its own, and no completed results are retained.
 \code{:dedupe :none} folds a~tree without a~cache. \code{:dedupe :path}
 evaluates every simple path, and an edge that would return to a~position on
-the current route arrives as a~back-edge view; this computes values that
-depend on the route taken, such as the longest simple path from each
+the current path arrives with \code{:on-path?} true; this computes values
+that depend on the route taken, such as the longest simple path from each
 occurrence:
 
 \begtt \hisyntax{clojure}
 (def longest-path
   {:init (constantly 0)
-   :step (fn [longest {:keys [value back-edge?]}]
-           (if back-edge?
+   :step (fn [longest {:keys [value on-path?]}]
+           (if on-path?
              longest
              (max longest (inc value))))})
 
@@ -936,7 +938,7 @@ can pass the updated window to the next child and use \code{reduced}
 from \code{:step} to stop when it closes.
 
 \code{:descend} runs once per examined edge, including arrivals at cached
-keys and back edges, but never after a~cutoff. It does not run for starts;
+keys and edges back to the current path, but never after a~cutoff. It does not run for starts;
 initialize root context with a~\code{:start} extension.
 Only the returned fields become child context; the full accumulator is not
 implicitly exposed. If those fields affect computation, a~result must not
@@ -964,10 +966,9 @@ analyses that circulate information through cycles, such as reaching
 definitions in a~compiler control-flow graph.
 
 \code{propagate} takes a~space, a~map from starting states to initial
-values, and an options map. Its one required option, \code{:join}, combines
-a~state's current value with an incoming contribution. A~state reached for
-the first time simply takes the contribution it receives.
-For sets of known facts, the join is set union:
+values, and a~join: a~function that combines a~state's current value with an
+incoming contribution. A~state reached for the first time simply takes the
+contribution it receives. For sets of known facts, the join is set union:
 
 \begtt \hisyntax{clojure}
 (require '[clojure.set :as set])
@@ -977,14 +978,14 @@ For sets of known facts, the join is set union:
 
 (:values (last (ss/propagate tiny-space
                              {:start #{:ready}}
-                             {:join set/union})))
+                             set/union)))
 ;; => {:start #{:ready}, :next #{:ready}}
 \endtt
 
 The result is a~lazy sequence of progress records, not a~sequence of visits:
 
 \begtt \hisyntax{clojure}
-(ss/propagate tiny-space {:start #{:ready}} {:join set/union})
+(ss/propagate tiny-space {:start #{:ready}} set/union)
 ;; => ({:values {:start #{:ready}} :changes []}
 ;;     {:values {:start #{:ready} :next #{:ready}}
 ;;      :processed :start
@@ -1003,8 +1004,8 @@ known value unchanged add no entry, but a~newly reached state is always
 recorded. Use \code{last} only when propagation terminates.
 
 By default the space receives just the state and sends its current value
-unchanged to every successor. To transform that information, pass
-\code{:project identity}: the space then receives
+unchanged to every successor. To transform that information, add an options
+map after the join. With \code{:project identity} the space receives
 \code{\{:state state :value value\}}. Use \code{:decode-edge identity} when
 its successors are already transition maps; each transition contains a~
 destination \code{:state} and an optional \code{:value} contribution.
@@ -1016,10 +1017,9 @@ Here each state adds its own fact before contributing to its neighbour:
   [{:state ({:a :b :b :a} state)
     :value (conj value state)}])
 
-(:values (last (ss/propagate share-facts {:a #{}}
+(:values (last (ss/propagate share-facts {:a #{}} set/union
                              {:project identity
-                              :decode-edge identity
-                              :join set/union})))
+                              :decode-edge identity})))
 ;; => {:a #{:a :b} :b #{:a :b}}
 \endtt
 
@@ -1085,17 +1085,39 @@ Every event is a~map with an \code{:event} key. There are four kinds:
 
 \code{:start} and \code{:edge} events carry the decision the search made
 about their candidate in \code{:accepted?}. A~rejected candidate also has
-a~\code{:reason}: \code{:already-visited} when its key was entered before,
-\code{:on-path} when its key occurs on the route leading to it under
-\code{:dedupe :path}, and \code{:not-better} in best-first search when
-a~pending visit of the same key has an equal or better priority. Selecting
-events with a~reason therefore lists what a~search declined to explore:
+a~\code{:reason}:
+
+\begitems
+* \code{:on-path} when its key occurs on the route leading to it, so that
+  accepting it would close a~cycle. Every search reports this under
+  \code{:dedupe :path}. Depth-first traces also report it under
+  \code{:dedupe :search}, where the route is the chain of visits still being
+  explored.
+* \code{:already-visited} when its key was entered before and is not known
+  to be on that route.
+* \code{:not-better} in best-first search when a~pending visit of the same
+  key has an equal or better priority.
+\enditems
+
+Selecting events with a~reason therefore lists what a~search declined to
+explore. In a~depth-first trace the reason also tells the two kinds of
+repeat apart. Here \code{:a} is reached again while it is still being
+explored, and \code{:c} after it has been completed:
 
 \begtt \hisyntax{clojure}
-(filter :reason (trace/dfs {:a [:b] :b [:a]} [:a]))
-;; => ({:event :edge, :from {:state :b}, :transition {:state :a},
-;;      :visit {:state :a}, :accepted? false, :reason :already-visited})
+(map (juxt (comp :state :from) (comp :state :visit) :reason)
+     (filter :reason (trace/dfs {:a [:b :c] :b [:c :a]} [:a])))
+;; => ([:b :a :on-path] [:a :c :already-visited])
 \endtt
+
+An \code{:on-path} edge returns to a~key that is still being explored. With
+the default visit key, and when nothing is pruned, a~finite space therefore
+has a~cycle reachable from the starts exactly when its depth-first trace
+contains such an edge, and with the path extension that event shows the
+cycle. \code{:on-path} is the trace's name for what a~fold sees as
+\code{:on-path?}. Breadth-first and best-first search keep no such
+route under \code{:dedupe :search}, so they report every repeat as
+\code{:already-visited}.
 
 The \code{:enter} events of a~trace are exactly the visits that
 \code{dfs}, \code{bfs}, or \code{best-first} returns, in the same order and
@@ -1128,9 +1150,9 @@ appear on the visits of \code{:exit} events. Using the earlier
 
 Entry precedes successor generation; exit follows the traversal's
 deduplication, cycle, and pruning rules. A~visit rejected by \code{:expand?}
-still enters and exits, without requesting successors. Back edges to active
-visits are rejected, so an exit does not promise that every successor has
-exited. A~fold can cut off siblings and thereby change which edges and
+still enters and exits, without requesting successors. Edges back to the
+current path are rejected, so an exit does not promise that every successor
+has exited. A~fold can cut off siblings and thereby change which edges and
 visits occur.
 
 BFS and best-first have no exits: a~visit is entered when the search selects
@@ -1221,18 +1243,20 @@ replaces the default order; the two cannot be combined.
 The functions of \code{state-space.trace} accept exactly the options of the
 search they trace.
 
-\code{propagate} requires \code{:join} and accepts \code{:decode-edge},
-\code{:expand?}, and \code{:project}. Its map keys identify states, so it
-has no \code{:visit-key}, \code{:dedupe}, or \code{:extensions}.
+\code{propagate} takes its join as an argument and accepts the options
+\code{:decode-edge}, \code{:expand?}, and \code{:project}. Its map keys
+identify states, so it has no \code{:visit-key}, \code{:dedupe}, or
+\code{:extensions}.
 
 An operation checks its arguments when it is called, before any callback
 runs. It throws \code{ExceptionInfo} for an option it does not support, an
 option value of the wrong shape, an options argument that is not a~map,
-starting states that are not a~collection, a~missing \code{:join}, or
-a~\code{:priority} combined with a~\code{:heuristic}. The exception data
+starting states that are not a~collection, initial values that are not
+a~map, a~join that is not a~function, or a~\code{:priority} combined with
+a~\code{:heuristic}. The exception data
 contain the qualified name of the function under \code{:function}, and
-either the \code{:option} at fault or, for the options map, the starting
-states, and the initial values, the \code{:argument}. An option that belongs
+either the \code{:option} at fault or, for the other arguments, the
+\code{:argument}. An option that belongs
 to another operation is reported with the operation it belongs to.
 
 What callbacks return can only be checked when they run, so these failures
@@ -1490,12 +1514,16 @@ step; when tracing, each event is followed by a~lazy boundary so that
 consumption can stop after any event. Lazy boundaries also defer successor
 generation after entry and parent folding after a~child's exit.
 
-Without a~fold, \code{known} is the set of entered keys, or absent when
-keys are not deduplicated per search. With a~fold that shares results,
-\code{known} maps each key to its first visit and replaces it at completion
-with the visit carrying its \code{:value}. The reserved \code{:value} field
-therefore distinguishes a~completed result from an active visit, including
-results of \code{nil} or \code{false}; no separate completion set is needed.
+When keys are deduplicated per search, \code{known} maps each entered key
+to what the traversal knows about it; otherwise it is absent. With a~fold
+that shares results, the entry is the key's first visit, replaced at
+completion by the visit carrying its \code{:value}. The reserved
+\code{:value} field therefore distinguishes a~completed result from an
+active visit, including results of \code{nil} or \code{false}. Without
+a~fold the entry is just a~marker. Only a~trace needs to tell an active key
+from a~completed one then, to report an edge back to the current path as
+\code{:on-path}, so only a~trace pays for updating the marker when a~visit
+completes.
 When a~child finishes, its parent's fold step incorporates the completed
 successor view into the parent's accumulator, which lives in the parent's
 frame. A~rejected candidate is not entered, but a~fold still sees its edge:

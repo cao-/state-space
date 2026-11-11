@@ -18,8 +18,8 @@
     best-first  lowest priority first: Dijkstra's algorithm, A*, or your own
     propagate   joins values flowing through a space until they stabilize
 
-  Options shared by the four searches. All are optional, and nil means the
-  default. Callbacks receive the whole visit unless stated otherwise.
+  Options shared by the four searches. Every option is optional, and nil
+  means the default. Callbacks receive the whole visit unless stated otherwise.
     :extensions   ordered collection of extensions adding route context to
                   visits: path, depth, trail, distance, or your own.
     :decode-edge  turns each successor the space returns into a transition,
@@ -162,9 +162,10 @@
     ;;     {:state :config :value 1} {:state :app :value 4})
 
   :step runs once per outgoing edge, in order. Its child is the successor's
-  visit with three more fields: :value, its result; :via, the transition
-  from this parent; and :back-edge?, true when the edge returns to a visit
-  that is still being explored. Such a child has no :value.
+  visit with three more fields: :value, its result; :transition, the
+  transition from this parent; and :on-path?, true when the edge returns to
+  a visit on the current path. Such a visit is still being explored and has
+  no :value.
 
   Returning (reduced accumulator) from :init or :step completes the visit
   without requesting further successors. :finish turns the final accumulator
@@ -177,10 +178,11 @@
   With :dedupe :search a key is evaluated once and its result is reused by
   every edge that reaches it, so :visit-key must include any route context
   the result depends on. With :path or :none each occurrence is evaluated on
-  its own; under :path an edge returning to the current path arrives as a
-  back edge.
+  its own; under :path a child that would repeat a key of the current path
+  arrives with :on-path? true and is not entered.
 
-  Visit fields named :value, :via, and :back-edge? are reserved by a fold.
+  Visit fields named :value, :transition, and :on-path? are reserved by a
+  fold.
   The stack does not grow with the depth of the space."
   ([space starts]
    (postorder space starts nil))
@@ -236,8 +238,7 @@
   time takes the contribution as its value; later contributions are combined
   with (join current contribution).
 
-  Options
-    :join         (fn [current contribution] value). Required.
+  Options, all optional
     :decode-edge  as for the searches. Use identity for a space that returns
                   transitions with their own :value contributions.
     :project      what the space is called with. Default :state; identity
@@ -251,8 +252,7 @@
      :processed state             absent from the first record
      :changes   [{:state :value}] updates made by this step, in order}
 
-    (:values (last (propagate {:a [:b] :b [:a :c]} {:a #{1} :c #{2}}
-                              {:join into})))
+    (:values (last (propagate {:a [:b] :b [:a :c]} {:a #{1} :c #{2}} into)))
     ;; => {:a #{1} :c #{1 2} :b #{1}}
 
   The sequence ends when no state is waiting to be processed, so (last ...)
@@ -260,7 +260,7 @@
   must stop changing. The result does not depend on processing order when
   join is associative, commutative, and idempotent, and contributions only
   grow as values grow. Each state's successors must be finite."
-  ([space initial-values]
-   (propagate space initial-values nil))
-  ([space initial-values options]
-   (search/propagate `propagate space initial-values options)))
+  ([space initial-values join]
+   (propagate space initial-values join nil))
+  ([space initial-values join options]
+   (search/propagate `propagate space initial-values join options)))

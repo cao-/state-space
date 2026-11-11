@@ -11,8 +11,8 @@
                   (swap! expanded conj state)
                   (when (= :root state) [:a :b]))
                 {:root 1}
-                {:join max
-                 :decode-edge (fn [state]
+                max
+                {:decode-edge (fn [state]
                                 (swap! decoded conj state)
                                 {:state state})})]
     (is (= {:values {:root 1} :changes []} (first visits)))
@@ -34,7 +34,7 @@
                     (when (identical? initial-values m)
                       (swap! enumerated inc))
                     (original-keys m))]
-      (let [visits (ss/propagate {} initial-values {:join max})]
+      (let [visits (ss/propagate {} initial-values max)]
         (is (zero? @enumerated))
         (is (= {:values initial-values :changes []} (first visits)))
         (is (zero? @enumerated))
@@ -50,8 +50,7 @@
                         {:state :known-false :value false}
                         {:state :new :value nil}]}
                 initial-values
-                {:decode-edge identity
-                 :join (fn [_ contribution] contribution)})]
+                (fn [_ contribution] contribution) {:decode-edge identity})]
     (is (= {:values (assoc initial-values :new nil)
             :processed :root
             :changes [{:state :new :value nil}]}
@@ -65,7 +64,7 @@
                                  (swap! expanded conj state)
                                  [:next])
                                {:start #{:fact}}
-                               {:join set/union})]
+                               set/union)]
     (is (= {:values {:start #{:fact}}
             :changes []}
            (first progress)))
@@ -82,7 +81,7 @@
                                    (swap! processed conj actual)
                                    [])
                                  {state #{:fact}}
-                                 {:join set/union})]
+                                 set/union)]
       (is (= [state] (mapv :processed (rest progress))))
       (is (not (contains? (first progress) :processed)))
       (is (contains? (second progress) :processed))
@@ -110,9 +109,9 @@
                           successors)))
         progress (ss/propagate transfer
                                {:entry #{}}
+                               set/union
                                {:project identity
-                                :decode-edge identity
-                                :join set/union})
+                                :decode-edge identity})
         result (:values (last progress))]
     (is (= #{[:x :initial] [:x :loop]} (:header result)))
     (is (= #{[:x :initial] [:x :loop]} (:body result)))
@@ -142,9 +141,9 @@
                                  (domains neighbour))}))
         result (:values (last (ss/propagate revise
                                             domains
+                                            set/intersection
                                             {:project identity
-                                             :decode-edge identity
-                                             :join set/intersection})))]
+                                             :decode-edge identity})))]
     (is (= {:a #{1} :b #{2} :c #{3}}
            result))))
 
@@ -154,9 +153,9 @@
                                  (swap! processed conj state)
                                  [{:state state :value #{:fact}}])
                                {:node #{:fact}}
+                               set/union
                                {:project identity
-                                :decode-edge identity
-                                :join set/union})]
+                                :decode-edge identity})]
     (is (= [:node] (mapv :processed (rest progress))))
     (is (not (contains? (first progress) :processed)))
     (is (= [:node] @processed))
@@ -168,8 +167,8 @@
                                 {:state :next :value #{:second}}
                                 {:state :next :value #{:first}}]}
                        {:start #{}}
-                       {:decode-edge identity
-                        :join set/union}))]
+                       set/union
+                       {:decode-edge identity}))]
     (is (= [{:state :next :value #{:first}}
             {:state :next :value #{:first :second}}]
            (:changes (second progress))))
@@ -184,7 +183,7 @@
                                 :empty [:done]
                                 :done []}
                                {:start #{}}
-                               {:join set/union})]
+                               set/union)]
     (is (= #{:start :empty :done}
            (set (keys (:values (last progress))))))
     (is (= [{:state :empty :value #{}}]
@@ -198,8 +197,8 @@
                                  (swap! expanded conj state)
                                  [:child])
                                {:root #{:fact}}
-                               {:join set/union
-                                :expand? (constantly false)})]
+                               set/union
+                               {:expand? (constantly false)})]
     (is (= 2 (count progress)))
     (is (= {:values {:root #{:fact}}
             :processed :root
@@ -214,10 +213,9 @@
                           {:state :leaf :value 5}
                           {:state :root :value 1}]}
                   {:root 0}
-                  {:decode-edge identity
-                   :join (fn [current contribution]
-                           (swap! joins conj [current contribution])
-                           (max current contribution))})]
+                  (fn [current contribution]
+                    (swap! joins conj [current contribution])
+                    (max current contribution)) {:decode-edge identity})]
     (is (= {:root 1 :leaf 5} (:values (last progress))))
     (testing "the first contribution to :leaf is not joined; :root runs twice"
       (is (= [[3 5] [0 1] [5 3] [5 5] [1 1]] @joins)))
@@ -233,15 +231,15 @@
                      (for [[to weight] ({:a [[:b 1] [:c 5]] :b [[:c 1]]} state)]
                        {:state to :value (+ value weight)}))
                    {:a 0}
-                   {:project identity :decode-edge identity :join min}))))))
+                   min
+                   {:project identity :decode-edge identity}))))))
   (testing "a nil contribution is a value like any other"
     (is (= {:root :seed :leaf nil}
            (:values (last (ss/propagate {:root [{:state :leaf :value nil}]}
                                         {:root :seed}
-                                        {:decode-edge identity
-                                         :join (fn [current _] current)})))))))
+                                        (fn [current _] current) {:decode-edge identity})))))))
 
 (deftest propagation-without-initial-values-has-nothing-to-process
   (doseq [initial-values [nil {}]]
     (is (= [{:values {} :changes []}]
-           (ss/propagate {:a [:b]} initial-values {:join max})))))
+           (ss/propagate {:a [:b]} initial-values max)))))

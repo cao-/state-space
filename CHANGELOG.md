@@ -24,6 +24,8 @@ maps old spellings to new ones.
   and the `:expand` and `:skip` phases are gone. A best-first candidate that
   displaces a pending one reports it under `:replaced`. Breadth-first
   duplicates are now reported as rejected edges, like depth-first ones.
+  In depth-first traces, an edge back to a visit that is still being explored
+  has the reason `:on-path`, which tells a cycle from a repeat.
   `propagate` has no event form: its progress records already are its trace.
 - **`:dedupe` chooses the deduplication policy** on every search: `:search`
   (default, each key once), `:path` (each key once per route), or `:none`.
@@ -36,10 +38,13 @@ maps old spellings to new ones.
   `:heuristic` when given. With `:priority`, the search orders by your
   function and adds nothing. A `nil` priority throws instead of silently
   ordering first-in, first-out.
-- **`propagate` no longer takes `:bottom`.** A state reached for the first
-  time takes the contribution as its value; `:join` combines later ones.
+- **`propagate` takes its join as an argument and no `:bottom`:**
+  `(propagate space initial-values join)`, with options as an optional
+  fourth argument. A state reached for the first time takes the contribution
+  as its value; the join combines later ones.
 - **Extensions have shorter names:** `path`, `depth`, `trail`, `distance`.
-- **The fold's successor view uses `:back-edge?`** instead of `:back-edge`.
+- **The fold's successor view uses the names of the trace:** `:transition`
+  instead of `:via`, and `:on-path?` instead of `:back-edge`.
 - **Arguments are checked when an operation is called.** Unknown options,
   options of another operation, values of the wrong shape, an options
   argument that is not a map, and starting states that are not a collection
@@ -53,7 +58,7 @@ maps old spellings to new ones.
 - **Callback results are checked when used.** A `:decode-edge` result without
   `:state`, an extension or `:descend` callback that returns something other
   than a map or replaces `:state`, and visit fields that collide with a
-  fold's `:value`, `:via`, or `:back-edge?` throw instead of corrupting the
+  fold's `:value`, `:transition`, or `:on-path?` throw instead of corrupting the
   search.
 
 ### Added
@@ -65,7 +70,7 @@ maps old spellings to new ones.
   order of length, and routes ranked from cheapest to most expensive.
 - Folds under `:dedupe :path` and `:none` evaluate each occurrence on its
   own, without retaining results; under `:path`, an edge back to the current
-  route arrives as a back edge.
+  route arrives with `:on-path?` true.
 
 ### Migration
 
@@ -83,6 +88,6 @@ maps old spellings to new ones.
 | `:effect :improved-pending` | `:replaced previous-visit` |
 | `{:decode-edge (fn [[s w]] {:state s :weight w})}` | `{:decode-edge [:state :weight]}` (the function still works) |
 | `{:extensions [ss/distance-extension] :priority #(+ (:distance %) (h (:state %)))}` | `{:heuristic #(h (:state %))}` |
-| `{:bottom #{} :join set/union}` | `{:join set/union}` |
-| `(:back-edge child)` | `(:back-edge? child)` |
+| `(ss/propagate space values {:bottom #{} :join set/union})` | `(ss/propagate space values set/union)` |
+| `(:back-edge child)`, `(:via child)` | `(:on-path? child)`, `(:transition child)` |
 | `{:visit-key :path :extensions [ss/path-extension]}` to list every route | `{:dedupe :path}` |

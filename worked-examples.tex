@@ -598,7 +598,7 @@ Checking both banks after every move keeps unsafe states out of the search.
 The boat side is part of the state because it determines the direction of
 the next crossing.
 
-\secc Open a~combination lock in the fewest turns
+\secc[combination-lock] Open a~combination lock in the fewest turns
 
 \noindent{\bf Problem.} A~combination lock has four decimal wheels,
 initially set to \code{"0000"}. One turn moves one wheel up or down by one,
@@ -1525,8 +1525,9 @@ distinct automaton states at the same graph node separate:
 
 A~search returns an ordinary lazy sequence, so it can be one step of
 a~larger computation: run again with a~wider bound, or on a~space that the
-previous search has changed. These problems need no further operations, only
-\code{mapcat} and \code{iterate} around the searches already seen.
+previous search has changed, or meet another search halfway. These problems
+need no further operations, only ordinary sequence functions around the
+searches already seen.
 
 \secc Find a~shallowest goal with depth-first memory
 
@@ -1626,6 +1627,76 @@ and the flow of five is the greatest possible. The space function closes
 over the current capacities, so each step searches a~different graph with
 the same call. Like the searches themselves, the sequence of steps is lazy
 and shows the computation's progress, not only its result.
+\secc Meet in the middle
+
+\noindent{\bf Problem.} Return to the
+\ref[combination-lock]{combination lock}, which opens at \code{"0202"} after
+six turns from \code{"0000"}. A~BFS from the start reaches every code within
+six turns before it finds the goal. Every turn can be undone, so a~search can
+also run backward from the goal. Find a~shortest sequence of codes by
+searching from both ends, and compare how many codes each approach visits.
+
+\smallskip
+\noindent{\bf Solution.} Run one BFS from each end and let them advance
+a~level at a~time. \code{partition-by} cuts a~BFS into its levels, and
+\code{reductions} accumulates, level by level, the codes reached so far
+with their paths. As soon as both sides have reached some code in common,
+the best such code joins a~path from the start to a~reversed path from the
+goal:
+
+\begtt \hisyntax{clojure}
+(defn levels [space start]
+  (->> (ss/bfs space [start] {:extensions [ss/path]})
+       (partition-by (comp count :path))
+       (reductions (fn [reached level]
+                     (into reached (map (juxt :state :path)) level))
+                   {})
+       rest))
+
+(defn meet [forward backward start goal]
+  (some (fn [[from-start from-goal]]
+          (when-let [shared (seq (filter from-goal (keys from-start)))]
+            (apply min-key count
+                   (for [state shared]
+                     (into (from-start state)
+                           (rest (rseq (from-goal state))))))))
+        (map vector (levels forward start) (levels backward goal))))
+
+(def route (meet lock-turns lock-turns "0000" "0202"))
+
+[(first route) (last route) (dec (count route))]
+;; => ["0000" "0202" 6]
+\endtt
+
+Both searches are lazy, so each explores only as many levels as the meeting
+needs: three from each end instead of six from one. Compare the codes
+a~single BFS visits before it reaches the goal with the codes within three
+turns of either end:
+
+\begtt \hisyntax{clojure}
+(count (take-while #(not= "0202" (:state %))
+                   (ss/bfs lock-turns ["0000"])))
+;; => 864
+
+(defn reached-within [start turns]
+  (count (ss/bfs lock-turns [start]
+                 {:extensions [ss/depth]
+                  :expand? #(< (:depth %) turns)})))
+
+(+ (reached-within "0000" 3) (reached-within "0202" 3))
+;; => 245
+\endtt
+
+The number of codes grows quickly with the distance, so two searches of
+half the depth visit far fewer codes than one search of the full depth. The
+result is
+exact because both sides complete a~level before the check: the first level
+at which they share a~code holds the midpoint of a~shortest route. This
+works when every move costs the same. The backward search needs the moves
+that lead {\it into} a~state; here turns are symmetric, so
+\code{lock-turns} serves both directions, while a~directed space needs
+a~separate function for its predecessors. \code{meet} returns \code{nil}
+when either side runs out of states before they meet.
 \sec Observing traversal progress
 
 These optional tracing problems revisit DFS, simple paths, and weighted
@@ -1836,6 +1907,55 @@ are the \code{:enter} events, which are also the visits each search returns:
 Neither of these traces has \code{:exit} events: only a~depth-first search
 returns to a~location after exploring everything below it.
 
+\secc Find a~circular dependency
+
+\noindent{\bf Problem.} Five build tasks depend on one another: \code{:app}
+needs \code{:ui} and \code{:lib}; \code{:ui} needs \code{:lib}; \code{:lib}
+needs \code{:core}; \code{:core} needs \code{:log}; and \code{:log} needs
+\code{:lib}. Is there a~circular dependency, and if so, which tasks form
+the circle?
+
+\smallskip
+\noindent{\bf Solution.} A~dependency is circular when it leads back to
+a~task whose own prerequisites are still being explored. A~depth-first
+trace reports exactly that: an edge rejected with the reason
+\code{:on-path}. With the path extension, the candidate of that event shows
+the route that runs into itself. Start from every task, so that no part of
+the graph is missed:
+
+\begtt \hisyntax{clojure}
+(def build-dependencies
+  {:app [:ui :lib]
+   :ui [:lib]
+   :lib [:core]
+   :core [:log]
+   :log [:lib]})
+
+(def circular-routes
+  (->> (trace/dfs build-dependencies (keys build-dependencies)
+                  {:extensions [ss/path]})
+       (filter #(= :on-path (:reason %)))
+       (map (comp :path :visit))))
+
+circular-routes
+;; => ([:app :ui :lib :core :log :lib])
+\endtt
+
+The route ends at the task it has already passed, so the circle is its tail
+from the first occurrence of that task:
+
+\begtt \hisyntax{clojure}
+(let [route (first circular-routes)]
+  (drop-while #(not= % (peek route)) route))
+;; => (:lib :core :log :lib)
+\endtt
+
+The edge from \code{:app} to \code{:lib} is also a~repeat, but it is
+rejected as \code{:already-visited}: by then \code{:lib} has been completed,
+and reaching a~completed task closes no circle. A~graph without cycles
+produces no \code{:on-path} edge, and \code{postorder} then lists its tasks
+in a~valid build order. The sequence is lazy: \code{(first circular-routes)}
+stops at the first circle found.
 \sec Computing after successors
 
 Switch from finding routes to using completed successor results. Begin
@@ -2040,7 +2160,7 @@ decoded incoming edge supplies its weight:
 (def route-cost
   {:init (fn [{:keys [state]}] (if (= state :t) 0 ##Inf))
    :step (fn [cost child]
-           (min cost (+ (:weight (:via child)) (:value child))))})
+           (min cost (+ (:weight (:transition child)) (:value child))))})
 
 (:value (last (ss/postorder dag [:s]
                             {:decode-edge identity
@@ -2193,7 +2313,8 @@ The remaining two b~outcomes need not be examined.
 A~fold keeps the score and current window in its accumulator. Its
 \code{:descend} callback gives the next child the window updated by earlier
 siblings; \code{:step} narrows the window and stops with \code{reduced}
-when alpha reaches beta. Initialize the root with an unbounded window. The
+when alpha reaches beta. The root has received no window, so \code{:init}
+defaults it to an unbounded one. The
 value of a~position now depends on the window it was searched with, so
 evaluate each occurrence on its own with \code{:dedupe :none} instead of
 sharing results between equal positions:
@@ -2211,7 +2332,8 @@ sharing results between equal positions:
    :c1 14 :c2 5 :c3 2})
 
 (def alpha-beta-fold
-  {:init (fn [{:keys [state depth alpha beta]}]
+  {:init (fn [{:keys [state depth alpha beta]
+               :or {alpha ##-Inf beta ##Inf}}]
            (if (contains? terminal-scores state)
              (reduced {:score (terminal-scores state)})
              {:max? (even? depth)
@@ -2231,8 +2353,7 @@ sharing results between equal positions:
    :finish :score})
 
 (def pruning-options
-  {:extensions [ss/depth
-                {:start (fn [_] {:alpha ##-Inf :beta ##Inf})}]
+  {:extensions [ss/depth]
    :dedupe :none
    :fold alpha-beta-fold})
 
@@ -2320,14 +2441,14 @@ whether it points back to a~task that is still being explored.
 \smallskip
 \noindent{\bf Solution.} With its default deduplication, post-order
 traversal terminates even when the graph has cycles. Its fold receives each successor's
-decoded incoming edge in \code{:via} and a~\code{:back-edge?} flag, which identifies an
-edge to a~task still being explored:
+decoded incoming edge in \code{:transition} and an~\code{:on-path?} flag, which
+identifies an edge back to a~task still being explored:
 
 \begtt \hisyntax{clojure}
 (def edge-report
   {:init (constantly [])
-   :step (fn [edges {:keys [state via back-edge?]}]
-           (conj edges [state (:kind via) back-edge?]))})
+   :step (fn [edges {:keys [state transition on-path?]}]
+           (conj edges [state (:kind transition) on-path?]))})
 
 (ss/postorder {:api [[:database :requires]]
                :database [[:api :requires]]}
@@ -2369,8 +2490,8 @@ provider, then determine how to combine capabilities when dependencies meet.
 contributions meet. An adjacency map describes how capabilities flow from
 dependencies to services. Seed the database and identity provider with their
 capabilities. A~service reached for the first time takes the capabilities
-that arrive, and \code{:join set/union} combines later arrivals with what it
-already has. Take the last progress record's \code{:values} map for the
+that arrive, and the join, \code{set/union}, combines later arrivals with
+what it already has. Take the last progress record's \code{:values} map for the
 final result:
 
 \begtt \hisyntax{clojure}
@@ -2388,7 +2509,7 @@ final result:
    (last (ss/propagate service-dependencies
                        {:catalog-db #{:sql}
                         :identity-provider #{:oauth}}
-                       {:join set/union}))))
+                       set/union))))
 values
 ;; => {:catalog-db #{:sql}
 ;;     :identity-provider #{:oauth}
@@ -2450,9 +2571,9 @@ keeps each destination and its contributed value:
 (def progress
   (ss/propagate transfer
                 {:entry #{}}
+                set/union
                 {:project identity
-                 :decode-edge identity
-                 :join set/union}))
+                 :decode-edge identity}))
 
 (:values (last progress))
 ;; => {:entry #{}
@@ -2489,7 +2610,7 @@ of reaching \code{:a}?
 \noindent{\bf Solution.} The default order of best-first search requires
 non-negative weights, and the network has cycles once the leg is added, so
 neither it nor a~post-order fold applies. Propagate costs instead: each place keeps the
-least cost that has reached it, joined with \code{min}, and sends that cost
+least cost that has reached it, joining with \code{min}, and sends that cost
 plus each leg's cost onward. A~place whose cost improves is processed again:
 
 \begtt \hisyntax{clojure}
@@ -2504,9 +2625,9 @@ plus each leg's cost onward. A~place whose cost improves is processed again:
                   (for [[to cost] (legs state)]
                     {:state to :value (+ value cost)}))
                 {:s 0}
+                min
                 {:project identity
-                 :decode-edge identity
-                 :join min}))
+                 :decode-edge identity}))
 
 (:values (last (cost-progress legs)))
 ;; => {:s 0 :a 4 :b 2 :t 3}

@@ -289,8 +289,8 @@
                       (when-let [destination (first (graph state))]
                         [{:state destination :value value}]))
                     initial
-                    {:project identity :decode-edge identity
-                     :join set/union})
+                    set/union
+                    {:project identity :decode-edge identity})
                    last
                    :values)
      :direct #(direct-propagate graph initial)}))
@@ -382,8 +382,8 @@
      :expected expected
      :library #(-> (search/propagate
                     space {0 #{}}
-                    {:project identity :decode-edge identity
-                     :join set/union})
+                    set/union
+                    {:project identity :decode-edge identity})
                    last
                    :values)
      :direct direct}))

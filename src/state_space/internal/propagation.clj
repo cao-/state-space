@@ -27,7 +27,7 @@
   "Lazily yields one progress record per processed state, after a first
   record holding the initial values. queue is the FIFO worklist; pending is
   the set of states in it, so a waiting state is queued only once."
-  [space initial-values {:keys [join decode-edge] :as opts}]
+  [space initial-values join {:keys [decode-edge] :as opts}]
   (letfn [(process [values queue pending]
             (lazy-seq
              (when (seq queue)

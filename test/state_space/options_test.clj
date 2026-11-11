@@ -16,9 +16,7 @@
    ['state-space.core/bfs #(ss/bfs graph [:root] %)]
    ['state-space.core/postorder #(ss/postorder graph [:root] %)]
    ['state-space.core/best-first #(ss/best-first graph [:root] %)]
-   ['state-space.core/propagate
-    #(ss/propagate graph {:root 1}
-                   (if (or (nil? %) (map? %)) (merge {:join max} %) %))]
+   ['state-space.core/propagate #(ss/propagate graph {:root 1} max %)]
    ['state-space.trace/dfs #(trace/dfs graph [:root] %)]
    ['state-space.trace/bfs #(trace/bfs graph [:root] %)]
    ['state-space.trace/postorder #(trace/postorder graph [:root] %)]
@@ -47,9 +45,8 @@
           [[#(ss/dfs graph [:root] %) :fold "postorder"]
            [#(ss/bfs graph [:root] %) :priority "best-first"]
            [#(ss/postorder graph [:root] %) :heuristic "best-first"]
-           [#(ss/best-first graph [:root] %) :join "propagate"]
-           [#(ss/propagate graph {} (assoc % :join max)) :extensions "postorder"]
-           [#(ss/propagate graph {} (assoc % :join max)) :visit-key "dfs"]]]
+           [#(ss/propagate graph {} max %) :extensions "postorder"]
+           [#(ss/propagate graph {} max %) :visit-key "dfs"]]]
     (let [error (failure #(run {option identity}))]
       (is (= option (:option (ex-data error))))
       (is (re-find (re-pattern (str "belongs to .*" owner)) (ex-message error))))))
@@ -67,8 +64,8 @@
            (ss/best-first {} [:root] (assoc common :priority :depth))))
     (is (= [{:values {:root 1} :changes []}
             {:values {:root 1} :processed :root :changes []}]
-           (ss/propagate {} {:root 1}
-                         {:join max :decode-edge identity
+           (ss/propagate {} {:root 1} max
+                         {:decode-edge identity
                           :expand? (constantly true) :project :state})))))
 
 (deftest nil-means-the-default
@@ -81,9 +78,10 @@
   (is (= (ss/postorder graph [:root]) (ss/postorder graph [:root] {:fold nil})))
   (is (= (ss/best-first graph [:root])
          (ss/best-first graph [:root] {:priority nil :heuristic nil})))
-  (is (= (ss/propagate graph {:root 1} {:join max})
-         (ss/propagate graph {:root 1}
-                       {:join max :decode-edge nil :expand? nil :project nil}))))
+  (is (= (ss/propagate graph {:root 1} max)
+         (ss/propagate graph {:root 1} max nil)
+         (ss/propagate graph {:root 1} max
+                       {:decode-edge nil :expand? nil :project nil}))))
 
 (deftest option-values-are-checked
   (doseq [[function run] searches
@@ -108,8 +106,7 @@
              (select-keys (ex-data error) [:function :option])))))
   (doseq [[run option value] [[#(ss/best-first graph [:root] %) :priority 1]
                               [#(ss/best-first graph [:root] %) :heuristic 1]
-                              [#(trace/best-first graph [:root] %) :priority 1]
-                              [#(ss/propagate graph {:root 1} %) :join 1]]]
+                              [#(trace/best-first graph [:root] %) :priority 1]]]
     (is (= option (:option (ex-data (failure #(run {option value}))))))))
 
 (deftest fold-callbacks-are-checked
@@ -138,15 +135,18 @@
       (is (= :heuristic (:option (ex-data error))))
       (is (re-find #"cannot be combined" (ex-message error))))))
 
-(deftest propagate-requires-a-join-and-a-map-of-initial-values
-  (is (re-find #":join is required"
-               (ex-message (failure #(ss/propagate graph {:root 1})))))
-  (doseq [options [nil {} {:join nil}]]
-    (let [error (failure #(ss/propagate graph {:root 1} options))]
-      (is (= {:function 'state-space.core/propagate :option :join}
-             (select-keys (ex-data error) [:function :option])))))
+(deftest propagate-checks-its-initial-values-and-join
+  (doseq [join [nil 1 "max" :max 'max {:join max} #{max} [max]]]
+    (is (= {:function 'state-space.core/propagate :argument :join :value join}
+           (ex-data (failure #(ss/propagate graph {:root 1} join))))))
+  (doseq [join [max #'max (partial max 0)]]
+    (is (= {:root 1 :leaf 1}
+           (:values (last (ss/propagate graph {:root 1} join))))))
+  (testing "the join is an argument, not an option"
+    (is (= :join (:option (ex-data (failure #(ss/propagate graph {:root 1} max
+                                                           {:join max})))))))
   (doseq [initial-values [[:root] #{:root} :root [[:root 1]]]]
-    (let [error (failure #(ss/propagate graph initial-values {:join max}))]
+    (let [error (failure #(ss/propagate graph initial-values max))]
       (is (re-find #"initial values must be a map" (ex-message error)))
       (is (= {:function 'state-space.core/propagate
               :argument :initial-values
@@ -185,7 +185,7 @@
                   #(ss/postorder space [:root] (assoc watched :fold {}))
                   #(ss/best-first space [:root] (assoc watched :priority 1))
                   #(ss/dfs space :root watched)
-                  #(ss/propagate space {:root 1} {})
+                  #(ss/propagate space {:root 1} nil)
                   #(trace/dfs space [:root] (assoc watched :unknown 1))]]
       (is (some? (failure call)))
       (is (empty? @calls)))

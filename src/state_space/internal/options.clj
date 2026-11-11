@@ -15,7 +15,7 @@
 
 (def best-first-keys (conj search-keys :priority :heuristic))
 
-(def propagate-keys #{:join :decode-edge :expand? :project})
+(def propagate-keys #{:decode-edge :expand? :project})
 
 (def ^:private operations
   {"dfs" search-keys

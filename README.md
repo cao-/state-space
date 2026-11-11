@@ -95,7 +95,7 @@ position without any further configuration.
 
 The four searches share one call shape, `(search space starts options)`, and
 the options below. `propagate` takes a map of initial values instead of
-starting states.
+starting states, and a function that joins values.
 
 ## Options
 
@@ -112,8 +112,7 @@ whole visit.
 | `:project` | `:state` | What the space is called with. Use `identity` for a space that reads the whole visit. |
 
 `postorder` adds `:fold`; `best-first` adds `:heuristic` and `:priority`;
-`propagate` requires `:join` and accepts `:decode-edge`, `:expand?`, and
-`:project`.
+`propagate` accepts `:decode-edge`, `:expand?`, and `:project`.
 
 ## Route context
 
@@ -290,9 +289,9 @@ does not grow the stack, so this is memoized recursion without the recursion.
 - Return `(reduced accumulator)` from `:init` or `:step` to finish a visit
   without looking at its remaining successors.
 - An optional `:finish` turns the final accumulator into the `:value`.
-- Each child passed to `:step` also has `:via`, the transition that leads to
-  it, and `:back-edge?`, true when the edge returns to a visit that is still
-  being explored and therefore has no `:value` yet.
+- Each child passed to `:step` also has `:transition`, the transition that
+  leads to it, and `:on-path?`, true when the edge returns to a visit on the current
+  path, which is still being explored and therefore has no `:value` yet.
 - An optional `:descend` passes information from the accumulator down to the
   next child, which is what alpha-beta pruning needs.
 
@@ -302,7 +301,8 @@ instead of once per key.
 ## Propagation
 
 `propagate` is for information that must be combined where routes meet and
-sent on again when it changes. Give it initial values and a `:join`:
+sent on again when it changes. Give it initial values and a function that
+joins a state's current value with one that arrives:
 
 ```clojure
 (def flow
@@ -312,7 +312,7 @@ sent on again when it changes. Give it initial values and a `:join`:
 
 (:values (last (ss/propagate flow
                              {:database #{:sql}, :worker #{:jobs}}
-                             {:join into})))
+                             into)))
 ;; => {:database #{:sql}, :worker #{:sql :jobs}, :api #{:sql :jobs}}
 ```
 
@@ -325,8 +325,8 @@ depends on your join and your space. Because the records are lazy, you can
 also take a bounded number of them and see whether it has ended.
 
 To transform values on the way, let the space read the value and return
-transitions with their own `:value` by passing `:project identity` and
-`:decode-edge identity`.
+transitions with their own `:value`, by passing the options
+`{:project identity :decode-edge identity}` after the join.
 
 ## Tracing
 
@@ -357,7 +357,18 @@ The `:enter` events are exactly the visits that `dfs`, `bfs`, and
 `best-first` return; the `:exit` events of `trace/dfs` and `trace/postorder`
 are the visits of `postorder`.
 
-## Checked options
+In a depth-first trace, the reason `:on-path` marks an edge back to a visit
+that is still being explored. Such an edge closes a cycle, and the path
+extension shows it:
+
+```clojure
+(->> (trace/dfs {:a [:b] :b [:c] :c [:a]} [:a] {:extensions [ss/path]})
+     (filter #(= :on-path (:reason %)))
+     (map (comp :path :visit)))
+;; => ([:a :b :c :a])
+```
+
+## Checked arguments
 
 Arguments are checked when you call an operation, before anything runs. An
 unknown option, a value of the wrong shape, or starting states that are not
@@ -379,6 +390,13 @@ What a callback returns can only be checked when it runs. A decoder result
 without `:state`, an extension that replaces `:state`, a negative weight in
 a least-cost search, or a priority of `nil` fails in the same way when the
 search reaches it, instead of producing wrong visits.
+
+## Composing searches
+
+A search is an ordinary lazy sequence, so it can be a step of something
+larger. The worked examples build iterative deepening with `mapcat`,
+bidirectional search with `partition-by`, and maximum flow with `iterate`,
+each around the searches above and without further operations.
 
 ## When not to use it
 

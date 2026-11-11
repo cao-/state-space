@@ -66,7 +66,7 @@
            :visit {:state :b} :accepted? true}
           {:event :enter :visit {:state :b}}
           {:event :edge :from {:state :b} :transition {:state :a}
-           :visit {:state :a} :accepted? false :reason :already-visited}
+           :visit {:state :a} :accepted? false :reason :on-path}
           {:event :exit :visit {:state :b}}
           {:event :exit :visit {:state :a}}
           {:event :start :visit {:state :b}
@@ -342,9 +342,9 @@
                           :step (fn [n child] (swap! views conj child) (inc n))}})]
       (is (= [[:root :enter] [:leaf :enter] [:leaf :exit] [:root :exit]]
              (phases events)))
-      (is (= [:already-visited]
+      (is (= [:on-path]
              (keep :reason (decisions events))))
-      (is (= [true false] (map :back-edge? @views)))
+      (is (= [true false] (map :on-path? @views)))
       (is (= [false true] (map #(contains? % :value) @views)))))
   (doseq [value [nil false]]
     (let [calls (atom [])
@@ -511,3 +511,76 @@
   (testing "a custom priority selects the lowest pending visit"
     (is (= [[5 :enter] [1 :enter] [3 :enter]]
            (phases (trace/best-first {5 [3 1]} [5] {:priority :state}))))))
+
+(deftest depth-first-traces-tell-edges-to-the-current-path-from-other-repeats
+  (testing "an edge back to a visit still being explored closes a cycle"
+    (is (= [[:c :a :on-path] [:d :c :already-visited] [:d :a :on-path]]
+           (map (juxt (comp :state :from) (comp :state :visit) :reason)
+                (filter :reason
+                        (trace/dfs {:a [:b :d] :b [:c] :c [:a] :d [:c :a]}
+                                   [:a])))))
+    (is (= [[:a :b :c :a]]
+           (map (comp :path :visit)
+                (filter #(= :on-path (:reason %))
+                        (trace/dfs {:a [:b] :b [:c] :c [:a]} [:a]
+                                   {:extensions [ss/path]}))))))
+  (testing "a repeated start is never on a path"
+    (is (= [:already-visited]
+           (keep :reason (trace/dfs {:a [:b]} [:a :b])))))
+  (testing "breadth-first and best-first know only that a key was visited"
+    (doseq [traced [trace/bfs trace/best-first]]
+      (is (= [:already-visited]
+             (keep :reason (traced {:a [:b] :b [:a]} [:a]))))))
+  (letfn [(reference [graph starts]
+            (let [state (atom {:active #{} :done #{} :reasons []})]
+              (letfn [(visit [node]
+                        (swap! state update :active conj node)
+                        (doseq [child (graph node)]
+                          (cond
+                            (contains? (:active @state) child)
+                            (swap! state update :reasons conj [node child :on-path])
+
+                            (contains? (:done @state) child)
+                            (swap! state update :reasons conj
+                                   [node child :already-visited])
+
+                            :else (visit child)))
+                        (swap! state #(-> %
+                                          (update :active disj node)
+                                          (update :done conj node))))]
+                (doseq [start starts
+                        :when (not (contains? (:done @state) start))]
+                  (visit start))
+                (:reasons @state))))]
+    (doseq [mask (range 512)
+            traced [trace/dfs trace/postorder]]
+      (let [graph (three-state-graph mask)
+            events (traced graph [0 1 2])]
+        (is (= (reference graph [0 1 2])
+               (map (juxt (comp :state :from) (comp :state :visit) :reason)
+                    (filter #(and (= :edge (:event %)) (:reason %)) events)))
+            (str "Rejected edges of graph " graph))
+        (testing "a graph has a cycle exactly when an edge is on the path"
+          (is (= (boolean (some #(= :on-path (:reason %)) events))
+                 (boolean (some (fn [start]
+                                  (some #(= start (:state %))
+                                        (ss/bfs graph (graph start))))
+                                (range 3))))))))))
+
+(deftest trace-reasons-agree-with-fold-views
+  (doseq [mask (range 512)
+          policy [:search :path]]
+    (let [graph (three-state-graph mask)
+          views (atom [])
+          fold {:init (constantly nil)
+                :step (fn [_ {:keys [state transition on-path?] :as child}]
+                        (swap! views conj [(:state transition) on-path?
+                                           (contains? child :value)])
+                        nil)}
+          events (doall (trace/postorder graph [0 1 2] {:dedupe policy
+                                                        :fold fold}))
+          rejected (filter #(and (= :edge (:event %)) (:reason %)) events)]
+      (is (= (count (filter second @views))
+             (count (filter #(= :on-path (:reason %)) rejected)))
+          (str "Graph " graph " with " policy))
+      (is (every? (fn [[_ on-path? value?]] (not= on-path? value?)) @views)))))

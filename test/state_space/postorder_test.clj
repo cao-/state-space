@@ -53,7 +53,7 @@
       (is (= [0 1] @decoded)))
     (is (empty? (ss/postorder {} [] {:dedupe policy})))))
 
-(deftest postorder-fold-reports-back-edges-without-a-result
+(deftest postorder-fold-reports-edges-back-to-the-path-without-a-result
   (let [observed (atom [])
         visits (vec (ss/postorder {:root [:root :leaf]}
                                   [:root]
@@ -61,7 +61,7 @@
                                    {:init (constantly 0)
                                     :step (fn [n child]
                                             (swap! observed conj
-                                                   [(:state child) (:back-edge? child)
+                                                   [(:state child) (:on-path? child)
                                                     (contains? child :value)])
                                             (inc n))}}))]
     (is (= [:leaf :root] (mapv :state visits)))
@@ -226,8 +226,8 @@
 (deftest postorder-fold-reports-cycle-edges
   (let [edge-report
         {:init (constantly [])
-         :step (fn [edges {:keys [state via back-edge?]}]
-                 (conj edges [state (:kind via) back-edge?]))}]
+         :step (fn [edges {:keys [state transition on-path?]}]
+                 (conj edges [state (:kind transition) on-path?]))}]
     (is (= [[:b [[:a :depends-on true]]]
             [:a [[:b :depends-on false]]]]
            (mapv (juxt :state :value)
@@ -252,8 +252,8 @@
 (deftest postorder-folds-each-edge-with-current-edge-data
   (let [fold {:init (constantly [])
               :step (fn [edges child]
-                      (conj edges [(:state child) (:weight (:via child))
-                                   (:back-edge? child)]))}]
+                      (conj edges [(:state child) (:weight (:transition child))
+                                   (:on-path? child)]))}]
     (is (= [[:child [[:root 3 true]]]
             [:root [[:child 1 false] [:child 2 false]]]]
            (mapv (juxt :state :value)
@@ -272,10 +272,10 @@
                         :extensions extensions
                         :fold {:init (constantly [])
                                :step (fn [edges child]
-                                       (conj edges (:via child)))}}))]
+                                       (conj edges (:transition child)))}}))]
       (is (= [{:state :child :label :edge :weight 3}]
              (:value (last visits))))
-      (is (every? #(not-any? (partial contains? %) [:label :weight :via :back-edge?])
+      (is (every? #(not-any? (partial contains? %) [:label :weight :transition :on-path?])
                   visits)))))
 
 (deftest postorder-fold-agrees-with-reference-on-every-three-node-directed-graph
@@ -303,7 +303,7 @@
           (doseq [state (range 3)] (visit state)))
         (let [fold {:init (constantly [])
                     :step (fn [children child]
-                            (conj children [(:state child) (:back-edge? child)
+                            (conj children [(:state child) (:on-path? child)
                                             (:value child)]))}
               events (trace/postorder graph (range 3) {:fold fold})]
           (is (= @expected
@@ -408,12 +408,12 @@
              (vec visits)))
       (is (= [value value] @completed)))))
 
-(deftest postorder-fold-handles-current-edge-weights-and-unfinished-back-edges
+(deftest postorder-fold-handles-current-edge-weights-and-unfinished-visits
   (let [sum {:init (constantly 1)
              :step (fn [total child]
-                     (if (:back-edge? child)
+                     (if (:on-path? child)
                        total
-                       (+ total (* (:weight (:via child)) (:value child)))))}]
+                       (+ total (* (:weight (:transition child)) (:value child)))))}]
     (is (= [[:b 1] [:a 6]]
            (mapv (juxt :state :value)
                  (ss/postorder {:a [[:b 2] [:b 3]] :b [[:a 9]]}
@@ -718,15 +718,15 @@
 
 (deftest fold-per-path-reports-edges-back-to-the-path
   (let [edges {:init (constantly [])
-               :step (fn [seen {:keys [state value back-edge?] :as child}]
-                       (conj seen [state back-edge? (contains? child :value)]))}
+               :step (fn [seen {:keys [state value on-path?] :as child}]
+                       (conj seen [state on-path? (contains? child :value)]))}
         cycle {:a [:b] :b [:a :c] :c [:b]}]
     (is (= [[:c [[:b true false]]]
             [:b [[:a true false] [:c false true]]]
             [:a [[:b false true]]]]
            (mapv (juxt :state :value)
                  (ss/postorder cycle [:a] {:dedupe :path :fold edges})))))
-  (testing "the back-edge view is the candidate, with its own route context"
+  (testing "the view of an edge back to the path is the candidate, with its route context"
     (let [views (atom [])]
       (dorun (ss/postorder {:a [[:b 1]] :b [[:a 2]]} [:a]
                            {:dedupe :path
@@ -735,12 +735,12 @@
                             :fold {:init (constantly nil)
                                    :step (fn [_ child] (swap! views conj child) nil)}}))
       (is (= {:state :a :path [:a :b :a]
-              :via {:state :a :weight 2} :back-edge? true}
+              :transition {:state :a :weight 2} :on-path? true}
              (first @views)))))
   (testing "the longest simple path from each occurrence"
     (let [longest {:init (constantly 0)
-                   :step (fn [best {:keys [value back-edge?]}]
-                           (if back-edge? best (max best (inc value))))}]
+                   :step (fn [best {:keys [value on-path?]}]
+                           (if on-path? best (max best (inc value))))}]
       (is (= 3 (:value (last (ss/postorder {:a [:b :c] :b [:c :d] :c [:b :d] :d [:a]}
                                            [:a]
                                            {:dedupe :path :fold longest}))))))))
@@ -769,7 +769,7 @@
     (is (= (inc depth) (count visits)))))
 
 (deftest fold-reserves-its-view-fields
-  (doseq [field [:value :via :back-edge?]
+  (doseq [field [:value :transition :on-path?]
           extension [{:start (fn [_] {field 1})}
                      {:next (fn [_ _ _] {field 1})}]]
     (is (thrown-with-msg?
@@ -798,7 +798,7 @@
                         :step (fn [children child]
                                 (let [children (conj children
                                                      [(:state child) (:value child)
-                                                      (:back-edge? child)])]
+                                                      (:on-path? child)])]
                                   (if (= 2 (count children))
                                     (reduced children)
                                     children)))}})]
@@ -825,7 +825,7 @@
          clojure.lang.ExceptionInfo #"reserves the visit fields"
          (doall (ss/postorder {:root [:leaf]} [:root]
                               {:fold (assoc subtree-size
-                                            :descend (constantly {:via :x}))}))))))
+                                            :descend (constantly {:transition :x}))}))))))
 
 (deftest descend-returns-fields-and-leaves-the-state-alone
   (let [run (fn [descend]

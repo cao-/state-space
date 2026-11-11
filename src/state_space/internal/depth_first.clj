@@ -7,13 +7,15 @@
 
 (defn- check-reserved
   "A fold tells a completed visit from an active one by its :value, and adds
-  :via and :back-edge? to successor views, so visits must not bring their own."
+  :transition and :on-path? to successor views, so visits must not bring
+  their own."
   [caller visit]
   (if (or (contains? visit :value)
-          (contains? visit :via)
-          (contains? visit :back-edge?))
+          (contains? visit :transition)
+          (contains? visit :on-path?))
     (options/fail caller
-                  "a fold reserves the visit fields :value, :via, and :back-edge?."
+                  (str "a fold reserves the visit fields :value, :transition, "
+                       "and :on-path?.")
                   {:option :fold :visit visit})
     visit))
 
@@ -23,17 +25,17 @@
 
 (defn- fold-child
   "Steps a parent's accumulator with the view of one successor: the child
-  visit, the transition that led to it, and whether the edge points back to
-  a visit that has no value yet. The child is a completed visit, the visit
-  already known for its key, or a candidate that would repeat a key on the
-  current path."
+  visit, the transition that led to it, and whether the child is on the
+  current path and so has no value yet. The child is a completed visit, the
+  visit already known for its key, or a candidate that would repeat a key on
+  the current path."
   [fold accumulator child transition]
   (if fold
     ((:step fold)
      accumulator
      (-> child
-         (assoc :via transition)
-         (assoc :back-edge? (not (contains? child :value)))))
+         (assoc :transition transition)
+         (assoc :on-path? (not (contains? child :value)))))
     accumulator))
 
 (defn- finish-visit [fold visit accumulator]
@@ -52,19 +54,29 @@
   transition-to-child], so depth never grows the JVM call stack. Starting
   states are consumed one at a time once the frames are empty.
 
-  known records what global deduplication needs: the set of entered keys or,
-  when a fold shares results per key, a map from each key to its visit,
-  replaced by the completed visit carrying its :value."
+  When each key is visited once per search, known maps every entered key to
+  what is known about it. With a fold that shares results per key, that is
+  the visit itself, replaced on completion by the visit carrying its :value.
+  Otherwise it is :active, and a trace, which reports whether a repeated key
+  is still on the current path, changes it to :done on completion."
   [space starts
    {:keys [caller decode-edge prepare-visit initialize global-key refine]
     :as opts}
    fold trace?]
   (let [descend (:descend fold)
         shared? (boolean (and fold global-key))]
-    (letfn [(remember [known key visit]
+    (letfn [(entered [known key visit]
               (cond shared? (assoc known key visit)
-                    global-key (conj known key)
+                    global-key (assoc known key :active)
                     :else known))
+            (completed [known key finished]
+              (cond shared? (assoc known key finished)
+                    (and trace? global-key) (assoc known key :done)
+                    :else known))
+            (active? [entry]
+              (if shared?
+                (not (contains? entry :value))
+                (identical? entry :active)))
             (expansion [visit]
               (lazy-seq (traversal/successors-of space opts visit)))
             (descended [accumulator transition candidate]
@@ -74,7 +86,7 @@
                 caller :fold candidate
                 (descend accumulator transition candidate))))
             (enter [known visit key frames starts]
-              (let [known (remember known key visit)
+              (let [known (entered known key visit)
                     open #(walk known visit key
                                 (initial-accumulator fold visit)
                                 (expansion visit) frames starts)]
@@ -125,11 +137,12 @@
                                     candidate)
                         child (if refine (refine visit candidate) candidate)
                         child-key (when (and child global-key) (global-key child))
+                        entry (when (and child global-key) (get known child-key))
                         decision (cond
                                    (nil? child) traversal/on-path
-                                   (and global-key (contains? known child-key))
-                                   traversal/already-visited
-                                   :else traversal/accepted)]
+                                   (nil? entry) traversal/accepted
+                                   (active? entry) traversal/on-path
+                                   :else traversal/already-visited)]
                     (if (identical? decision traversal/accepted)
                       (let [frames (conj frames [visit key accumulator
                                                  (rest remaining) transition])]
@@ -138,7 +151,7 @@
                                                       decision)
                                 (lazy-seq
                                  (enter known child child-key frames starts)))
-                          (recur (remember known child-key child)
+                          (recur (entered known child-key child)
                                  child child-key
                                  (initial-accumulator fold child)
                                  (expansion child)
@@ -147,7 +160,7 @@
                       ;; steps over its edge. The view is the visit known for
                       ;; the key or, when the candidate would repeat a key on
                       ;; the current path, the candidate itself.
-                      (let [view (if child (get known child-key) candidate)]
+                      (let [view (if child entry candidate)]
                         (if trace?
                           (cons (traversal/edge-event visit transition candidate
                                                       decision)
@@ -159,10 +172,9 @@
                                  (fold-child fold accumulator view transition)
                                  (rest remaining) frames)))))
                   (let [finished (finish-visit fold visit accumulator)
-                        known (if shared? (assoc known key finished) known)]
+                        known (completed known key finished)]
                     (cons (if trace?
                             (traversal/exit-event finished)
                             finished)
                           (lazy-seq (resume known finished frames starts)))))))]
-      (lazy-seq
-       (next-start (cond shared? {} global-key #{} :else nil) starts)))))
+      (lazy-seq (next-start (when global-key {}) starts)))))

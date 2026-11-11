@@ -262,7 +262,7 @@
                    {:decode-edge identity
                     :fold {:init (constantly 0)
                            :step (fn [profit child]
-                                   (max profit (+ (:value child) (:profit (:via child)))))}})))))
+                                   (max profit (+ (:value child) (:profit (:transition child)))))}})))))
 
 (deftest weighted-scheduling-keeps-contributions-from-parallel-edges
   (is (= 0 (schedule-profit [])))
@@ -327,9 +327,9 @@
                           {:low depth :parent (when (> (count path) 1)
                                                 (nth path (- (count path) 2)))})
                   :step (fn [{:keys [parent] :as acc} child]
-                          (if (and (:back-edge? child) (= parent (:state child)))
+                          (if (and (:on-path? child) (= parent (:state child)))
                             acc
-                            (update acc :low min (if (:back-edge? child)
+                            (update acc :low min (if (:on-path? child)
                                                    (:depth child)
                                                    (:value child)))))
                   :finish :low}})]
@@ -402,7 +402,8 @@
                            (fn [{:keys [state value]}]
                              (mapv #(hash-map :state % :value (conj value %)) (graph state)))
                            (assoc (zipmap nodes (repeat nodes)) 0 #{0})
-                           {:project identity :decode-edge identity :join set/intersection})))]
+                           set/intersection
+                           {:project identity :decode-edge identity})))]
         (is (= expected result) (str "Control-flow graph " graph))))))
 
 (deftest minimum-cost-propagation-allows-negative-edges-without-negative-cycles
@@ -433,7 +434,8 @@
                              (mapv (fn [[to weight]] {:state to :value (+ value weight)})
                                    (graph state)))
                            {0 0}
-                           {:project identity :decode-edge identity :join min})))]
+                           min
+                           {:project identity :decode-edge identity})))]
         (is (= expected result) (str "Weighted graph " graph))))))
 
 (defn- bellman-ford
@@ -463,7 +465,8 @@
                           (for [[to weight] (graph state)]
                             {:state to :value (+ value weight)}))
                         {source 0}
-                        {:project identity :decode-edge identity :join min}))]
+                        min
+                        {:project identity :decode-edge identity}))]
     (if (> (count progress) limit)
       :negative-cycle
       (:values (last progress)))))
@@ -568,3 +571,57 @@
     (reset! limit 0)
     (is (= [1 1 2 3 1 2 4 5 3 6 7]
            (map :state (take 11 (search)))))))
+
+(defn- levels
+  "Lazy sequence of maps from each state reached so far to its path, one more
+  breadth-first level per element."
+  [space start]
+  (->> (ss/bfs space [start] {:extensions [ss/path]})
+       (partition-by (comp count :path))
+       (reductions (fn [reached level]
+                     (into reached (map (juxt :state :path)) level))
+                   {})
+       rest))
+
+(defn- meet
+  "A shortest path from start to goal, found by two breadth-first searches
+  that advance a level at a time until they share a state."
+  [forward backward start goal]
+  (some (fn [[from-start from-goal]]
+          (when-let [shared (seq (filter #(contains? from-goal %)
+                                         (keys from-start)))]
+            (apply min-key count
+                   (for [state shared]
+                     (into (from-start state)
+                           (rest (rseq (from-goal state))))))))
+        (map vector (levels forward start) (levels backward goal))))
+
+(deftest bidirectional-search-composes-two-breadth-first-searches
+  (let [random (java.util.Random. 522)]
+    (dotimes [_ 200]
+      (let [nodes (range (+ 2 (.nextInt random 7)))
+            graph (into {} (for [from nodes]
+                             [from (vec (filter (fn [_] (zero? (.nextInt random 4)))
+                                                nodes))]))
+            reversed (reduce-kv (fn [reversed from successors]
+                                  (reduce #(update %1 %2 (fnil conj []) from)
+                                          reversed successors))
+                                {} graph)
+            goal (last nodes)
+            expected (->> (ss/bfs graph [0] {:extensions [ss/depth]})
+                          (filter #(= goal (:state %)))
+                          first
+                          :depth)
+            route (meet graph reversed 0 goal)]
+        (is (= expected (when route (dec (count route))))
+            (str "Distance in " graph))
+        (when route
+          (is (= [0 goal] [(first route) (peek route)]))
+          (is (every? (fn [[from to]] (some #{to} (graph from)))
+                      (partition 2 1 route)))))))
+  (testing "both searches stop at the meeting level"
+    (let [expanded (atom #{})
+          line (fn [n] (swap! expanded conj n) [(dec n) (inc n)])]
+      (is (= (range 0 21) (meet line line 0 20)))
+      (is (every? #(<= -10 % 30) @expanded))
+      (is (< (count @expanded) 45)))))

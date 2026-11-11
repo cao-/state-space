@@ -23,8 +23,13 @@
 
   A candidate that will not be explored has :accepted? false and a :reason:
 
-    :already-visited  its key was entered before         (:dedupe :search)
-    :on-path          its key occurs on the route to it  (:dedupe :path)
+    :on-path          its key occurs on the route to it, so accepting it
+                      would close a cycle. Reported by every search under
+                      :dedupe :path, and by depth-first traces also under
+                      :dedupe :search, where the route is the chain of
+                      visits still being explored.
+    :already-visited  its key was entered before, and is not known to be on
+                      that route
     :not-better       best-first already holds a pending visit of its key
                       with an equal or better priority
 
@@ -33,8 +38,9 @@
   later candidate with a better priority takes its place. That later :edge
   event carries the visit it displaced under :replaced.
 
-  Events are produced as lazily as the visits themselves, and visits inside
-  events are the same maps the searches return. Events describe what
+  Events are produced as lazily as the visits themselves. The visits inside
+  them are ordinary visit maps: those of :start and :edge events are
+  candidates, some of which a search never returns. Events describe what
   happened; they are not hooks, and a partially consumed trace can hold an
   :enter without its :exit."
   (:require [state-space.internal.search :as search]))
