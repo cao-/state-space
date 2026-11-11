@@ -30,7 +30,7 @@ a prefix, or collecting results is ordinary sequence code:
 - The [State-space guide (PDF)](https://github.com/cao-/state-space/releases/latest/download/state-space.pdf)
   explains the algorithms, their guarantees, and the implementation.
 - The [Worked examples (PDF)](https://github.com/cao-/state-space/releases/latest/download/worked-examples.pdf)
-  solve nearly fifty problems with the library.
+  solve about fifty problems with the library.
 - Docstrings are the reference: start with `(doc state-space.core)`.
 
 Both PDFs are built from [state-space.tex](state-space.tex) and
@@ -224,9 +224,9 @@ transitions. Give the transitions a `:weight` with `:decode-edge`:
 ;; => {:state :goal, :distance 5, :path [:start :via :goal]}
 ```
 
-This is Dijkstra's algorithm, so weights must not be negative. With
-`:dedupe :path`, the same search lists every route from the cheapest to the
-most expensive:
+This is Dijkstra's algorithm, so weights must not be negative; a negative
+weight throws when the search meets it. With `:dedupe :path`, the same
+search lists every route from the cheapest to the most expensive:
 
 ```clojure
 (->> (ss/best-first roads [:start]
@@ -321,7 +321,8 @@ are joined with what it has. A state whose value changed is processed again,
 so information travels around the cycle between `:api` and `:worker` until
 nothing changes. The result is a lazy sequence of progress records; the last
 holds the final values. Propagation ends only if values stop changing, which
-depends on your join and your space.
+depends on your join and your space. Because the records are lazy, you can
+also take a bounded number of them and see whether it has ended.
 
 To transform values on the way, let the space read the value and return
 transitions with their own `:value` by passing `:project identity` and
@@ -375,9 +376,9 @@ Its message reads: *unknown option `:extension`. Supported options:
 `:visit-key`.*
 
 What a callback returns can only be checked when it runs. A decoder result
-without `:state`, an extension that replaces `:state`, or a priority of `nil`
-fails in the same way when the search reaches it, instead of producing wrong
-visits.
+without `:state`, an extension that replaces `:state`, a negative weight in
+a least-cost search, or a priority of `nil` fails in the same way when the
+search reaches it, instead of producing wrong visits.
 
 ## When not to use it
 

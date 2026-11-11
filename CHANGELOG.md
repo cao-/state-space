@@ -46,6 +46,10 @@ maps old spellings to new ones.
   throw `ExceptionInfo` whose data name the `:function` and the `:option` or
   `:argument` at fault. Previously unused options were ignored. `nil`
   uniformly means "use the default".
+- **`best-first` rejects weights its default order cannot handle.** A
+  transition whose `:weight` is negative or not a number throws when the
+  search meets it, as does a `:heuristic` that does not return a number.
+  A custom `:priority` is not restricted.
 - **Callback results are checked when used.** A `:decode-edge` result without
   `:state`, an extension or `:descend` callback that returns something other
   than a map or replaces `:state`, and visit fields that collide with a

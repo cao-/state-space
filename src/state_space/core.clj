@@ -192,9 +192,9 @@
 
   By default the priority is the cumulative :distance of a visit, the sum of
   the :weight of its transitions (one each unless :decode-edge provides
-  weights). This is Dijkstra's algorithm: with non-negative weights, visits
-  come in nondecreasing distance and the first visit of a state is a
-  least-cost route to it.
+  weights). This is Dijkstra's algorithm: visits come in nondecreasing
+  distance and the first visit of a state is a least-cost route to it. That
+  requires non-negative weights, so a negative weight throws when reached.
 
   Options: :extensions :decode-edge :visit-key :dedupe :expand? :project,
   described in the namespace documentation, and

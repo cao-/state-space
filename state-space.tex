@@ -467,6 +467,12 @@ first goal with a~heuristic that is admissible and zero at the goal, but
 not consistent.
 
 Transition weights must be finite and non-negative for these guarantees.
+The default order, with or without a~heuristic, enforces the part it can:
+a~transition whose weight is negative or not a~number is rejected when the
+search meets it, rather than silently yielding routes that are not the
+cheapest. A~custom priority is free to interpret weights as it likes. For
+negative weights, use a~\ref[folds]{fold} on an acyclic space or
+\ref[propagation]{propagation}.
 Zero-weight edges are supported, but on an infinite space an infinite region
 of equal or lower priority can indefinitely delay a~positive-cost result.
 The usual A* completeness and optimality guarantees assume bounded branching,
@@ -933,8 +939,10 @@ from \code{:step} to stop when it closes.
 keys and back edges, but never after a~cutoff. It does not run for starts;
 initialize root context with a~\code{:start} extension.
 Only the returned fields become child context; the full accumulator is not
-implicitly exposed. If those fields affect computation, include them in
-the visit key. For example, a~depth-alternating alpha-beta search can key
+implicitly exposed. If those fields affect computation, a~result must not
+be shared with an arrival that carries different ones. Either evaluate each
+occurrence on its own with \code{:dedupe :none} or \code{:path}, or include
+the fields in the visit key: a~depth-alternating alpha-beta search can key
 by \code{(juxt :state :depth :alpha :beta)}. A~cutoff can publish a~bound,
 not an exact minimax value; reusing it as exact under another window is
 incorrect. Contextual memoization is not a~bound-aware transposition table.
@@ -1033,7 +1041,10 @@ sent. A~fixed point is reached when further processing changes no values.
 Termination depends on the problem:
 the two facts above can only accumulate to a~fixed point, but arbitrary
 spaces and value domains need not stabilize. These are
-assumptions about the problem; the library cannot check them. Each expanded
+assumptions about the problem; the library cannot check them. Because the
+progress records are produced lazily, a~caller can still decide how long is
+too long: taking a~bounded number of records shows whether propagation has
+ended within that bound. Each expanded
 state must return a~finite successor collection. Ordinary shortest-path costs
 do not need this operation; \ref[best-first]{best-first search} covers them.
 
@@ -1229,7 +1240,9 @@ surface when the search reaches them: a~decoder result without
 \code{:state}, a~successor that does not match a~decoding vector, an
 extension or \code{:descend} callback that returns something other than
 a~map or \code{nil} or that replaces \code{:state}, a~visit whose fields
-collide with a~fold's, and a~\code{nil} priority. Beyond these checks, callbacks are trusted: a~space
+collide with a~fold's, a~negative or non-numeric weight under best-first's
+default order, a~heuristic that does not return a~number, and a~\code{nil}
+priority. Beyond these checks, callbacks are trusted: a~space
 must return \code{nil} or a~collection of successors, and visit keys should
 have stable equality and hashing.
 

@@ -6,7 +6,7 @@
   not alternatives intended for large inputs; scenario-specific restrictions are
   documented alongside the tests."
   (:require [clojure.set :as set]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [state-space.core :as ss]))
 
 (defn- reachable [graph start blocked]
@@ -435,3 +435,136 @@
                            {0 0}
                            {:project identity :decode-edge identity :join min})))]
         (is (= expected result) (str "Weighted graph " graph))))))
+
+(defn- bellman-ford
+  "Reference: least costs from source by rounds of relaxation, or
+  :negative-cycle when a reachable cycle keeps lowering them."
+  [graph source]
+  (let [edges (for [[from successors] graph, [to weight] successors]
+                [from to weight])
+        relax (fn [costs]
+                (reduce (fn [costs [from to weight]]
+                          (if-some [cost (costs from)]
+                            (update costs to #(min (or % ##Inf) (+ cost weight)))
+                            costs))
+                        costs edges))
+        costs (nth (iterate relax {source 0}) (count graph))]
+    (if (= costs (relax costs)) costs :negative-cycle)))
+
+(defn- least-costs
+  "Least costs by propagation. Without a negative cycle each of the n states
+  is processed at most n times, so a longer run can only be circling one.
+  Every state must be a key of the graph, and sums must not overflow."
+  [graph source]
+  (let [limit (inc (* (count graph) (count graph)))
+        progress (take (inc limit)
+                       (ss/propagate
+                        (fn [{:keys [state value]}]
+                          (for [[to weight] (graph state)]
+                            {:state to :value (+ value weight)}))
+                        {source 0}
+                        {:project identity :decode-edge identity :join min}))]
+    (if (> (count progress) limit)
+      :negative-cycle
+      (:values (last progress)))))
+
+(deftest bounded-propagation-detects-negative-cycles
+  (is (= {:s 0 :a 4 :b 2 :t 3}
+         (least-costs {:s [[:a 4] [:b 3]] :a [[:b -2] [:t 5]] :b [[:t 1]] :t []} :s)))
+  (is (= :negative-cycle
+         (least-costs {:s [[:a 1]] :a [[:b -2]] :b [[:a 1]]} :s)))
+  (testing "a negative cycle that the source cannot reach does not matter"
+    (is (= {:s 0 :a 1}
+           (least-costs {:s [[:a 1]] :a [] :x [[:y -2]] :y [[:x 1]]} :s))))
+  (let [random (java.util.Random. 520)
+        outcomes (atom {})]
+    (dotimes [_ 300]
+      (let [n (+ 2 (.nextInt random 5))
+            graph (into {} (for [from (range n)]
+                             [from (vec (for [to (range n)
+                                              :when (and (not= from to)
+                                                         (zero? (.nextInt random 3)))]
+                                          [to (- (.nextInt random 8) 2)]))]))
+            expected (bellman-ford graph 0)]
+        (swap! outcomes update (if (map? expected) :costs :cycle) (fnil inc 0))
+        (is (= expected (least-costs graph 0)) (str "Weighted graph " graph))))
+    (testing "the generated graphs exercise both outcomes"
+      (is (every? #(> (get @outcomes % 0) 30) [:costs :cycle])))))
+
+(defn- augment
+  "Pushes as much as one shortest augmenting route allows, or returns nil
+  when the sink can no longer be reached through spare capacity."
+  [source sink {:keys [residual flow]}]
+  (when-let [route (->> (ss/bfs (fn [node]
+                                  (for [[to spare] (residual node)
+                                        :when (pos? spare)]
+                                    to))
+                                [source]
+                                {:extensions [ss/path]})
+                        (filter #(= sink (:state %)))
+                        first)]
+    (let [pipes (partition 2 1 (:path route))
+          pushed (apply min (map #(get-in residual %) pipes))]
+      {:flow (+ flow pushed)
+       :residual (reduce (fn [residual [from to]]
+                           (-> residual
+                               (update-in [from to] - pushed)
+                               (update-in [to from] (fnil + 0) pushed)))
+                         residual pipes)})))
+
+(defn- max-flow [capacities source sink]
+  (->> (iterate #(augment source sink %) {:residual capacities :flow 0})
+       (take-while some?)
+       last
+       :flow))
+
+(deftest maximum-flow-nests-a-search-inside-each-step
+  (is (= 5 (max-flow {:s {:a 3 :b 2} :a {:b 1 :t 2} :b {:t 3}} :s :t)))
+  (is (= 0 (max-flow {:s {:a 3} :b {:t 3}} :s :t)))
+  (let [random (java.util.Random. 521)]
+    (dotimes [_ 60]
+      (let [nodes (range 5)
+            capacities (into {} (for [from nodes]
+                                  [from (into {} (for [to nodes
+                                                       :when (and (not= from to)
+                                                                  (.nextBoolean random))]
+                                                   [to (inc (.nextInt random 6))]))]))
+            cut (fn [side]
+                  (reduce + (for [from side, [to capacity] (capacities from)
+                                  :when (not (contains? side to))]
+                              capacity)))
+            minimum-cut (apply min (for [mask (range 8)]
+                                     (cut (into #{0} (for [bit (range 3)
+                                                           :when (bit-test mask bit)]
+                                                       (inc bit))))))]
+        (is (= minimum-cut (max-flow capacities 0 4))
+            (str "Capacities " capacities))))))
+
+(deftest depth-first-search-requests-a-start-only-after-finishing-the-previous-one
+  ;; One traversal performs iterative deepening: the space raises a flag when
+  ;; it cuts a branch at the current limit, and the lazy sequence of starts
+  ;; offers the root again, one level deeper, only if that flag was raised.
+  (let [limit (atom 0)
+        cut? (atom false)
+        starts (fn starts []
+                 (lazy-seq
+                  (cons 1 (lazy-seq
+                           (when @cut?
+                             (reset! cut? false)
+                             (swap! limit inc)
+                             (starts))))))
+        space (fn [{:keys [state depth]}]
+                (let [children [(* 2 state) (inc (* 2 state))]]
+                  (if (= depth @limit)
+                    (do (reset! cut? true) nil)
+                    children)))
+        search #(ss/dfs space (starts)
+                        {:project identity
+                         :dedupe :none
+                         :extensions [ss/depth ss/path]})]
+    (is (= {:state 13 :depth 3 :path [1 3 6 13]}
+           (first (filter #(= 13 (:state %)) (search)))))
+    (is (= 3 @limit))
+    (reset! limit 0)
+    (is (= [1 1 2 3 1 2 4 5 3 6 7]
+           (map :state (take 11 (search)))))))

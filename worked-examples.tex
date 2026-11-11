@@ -1521,6 +1521,111 @@ distinct automaton states at the same graph node separate:
 ;; => {:route [:start :middle :target], :labels ["a" "b"]}
 \endtt
 
+\sec Searches inside larger computations
+
+A~search returns an ordinary lazy sequence, so it can be one step of
+a~larger computation: run again with a~wider bound, or on a~space that the
+previous search has changed. These problems need no further operations, only
+\code{mapcat} and \code{iterate} around the searches already seen.
+
+\secc Find a~shallowest goal with depth-first memory
+
+\noindent{\bf Problem.} In an endless binary tree, node \code{n} has the
+children \code{2n} and \code{2n + 1}. Starting at node 1, find a~route to
+node 13 with the fewest steps. BFS would find it, but keeps a~whole level of
+the tree pending; search depth-first instead, without settling for a~longer
+route and without descending forever.
+
+\smallskip
+\noindent{\bf Solution.} Limit DFS to a~depth with \code{:expand?}, and try
+the limits 0, 1, 2, and so on. Each pass is an ordinary lazy search, and
+\code{mapcat} strings the passes together lazily. The first goal reached in
+this sequence is a~shallowest one, because every pass with a~smaller limit
+has already failed to reach it. This is
+\ulink[https://en.wikipedia.org/wiki/Iterative_deepening_depth-first_search]
+{iterative deepening}:
+
+\begtt \hisyntax{clojure}
+(defn children [n]
+  [(* 2 n) (inc (* 2 n))])
+
+(defn depth-limited [limit]
+  (ss/dfs children [1]
+          {:dedupe :none
+           :extensions [ss/depth ss/path]
+           :expand? #(< (:depth %) limit)}))
+
+(->> (mapcat depth-limited (range))
+     (filter #(= 13 (:state %)))
+     first)
+;; => {:state 13 :depth 3 :path [1 3 6 13]}
+\endtt
+
+Each pass holds only the branch it is exploring, and the passes after the
+goal is found explore nothing. The price is that shallow nodes are visited again
+on every pass. A~tree needs no deduplication, hence \code{:dedupe :none}; on
+a~graph with cycles, use \code{:dedupe :path} so that a~route cannot circle
+within a~pass. If no goal exists, ever deeper passes follow one another
+without end: bound the limits, for example with \code{(range 20)}, when the
+goal may be missing.
+
+\secc Send as much as possible through a~network
+
+\noindent{\bf Problem.} Pipes carry water from a~source \code{:s} to
+a~sink \code{:t} by way of two junctions. Their capacities in litres per
+second are \code{:s -> :a} (3), \code{:s -> :b} (2), \code{:a -> :b} (1),
+\code{:a -> :t} (2), and \code{:b -> :t} (3). What is the greatest rate at
+which water can flow from the source to the sink?
+
+\smallskip
+\noindent{\bf Solution.} Repeatedly look for a~route from source to sink
+along pipes that still have spare capacity, and push as much along it as
+its narrowest pipe allows. Finding the route is a~BFS over the pipes with
+spare capacity; pushing changes the capacities, and so the space of the next
+search. Record each push twice: the pipe loses spare capacity, and the
+opposite direction gains as much, which lets a~later route send some of that
+water back and reroute it. This is the
+\ulink[https://en.wikipedia.org/wiki/Edmonds-Karp_algorithm]
+{Edmonds--Karp algorithm} for
+\ulink[https://en.wikipedia.org/wiki/Maximum_flow_problem]{maximum flow}:
+
+\begtt \hisyntax{clojure}
+(def pipes
+  {:s {:a 3 :b 2}
+   :a {:b 1 :t 2}
+   :b {:t 3}})
+
+(defn augment [{:keys [residual flow]}]
+  (when-let [route (->> (ss/bfs (fn [node]
+                                  (for [[to spare] (residual node)
+                                        :when (pos? spare)]
+                                    to))
+                                [:s]
+                                {:extensions [ss/path]})
+                        (filter #(= :t (:state %)))
+                        first)]
+    (let [used (partition 2 1 (:path route))
+          pushed (apply min (map #(get-in residual %) used))]
+      {:flow (+ flow pushed)
+       :residual (reduce (fn [residual [from to]]
+                           (-> residual
+                               (update-in [from to] - pushed)
+                               (update-in [to from] (fnil + 0) pushed)))
+                         residual
+                         used)})))
+
+(->> (iterate augment {:residual pipes :flow 0})
+     (take-while some?)
+     (map :flow))
+;; => (0 2 4 5)
+\endtt
+
+Three routes are found, carrying two, two, and one litre per second; then
+no route with spare capacity remains, \code{augment} returns \code{nil},
+and the flow of five is the greatest possible. The space function closes
+over the current capacities, so each step searches a~different graph with
+the same call. Like the searches themselves, the sequence of steps is lazy
+and shows the computation's progress, not only its result.
 \sec Observing traversal progress
 
 These optional tracing problems revisit DFS, simple paths, and weighted
@@ -1944,9 +2049,10 @@ decoded incoming edge supplies its weight:
 \endtt
 
 Topological dynamic programming handles negative weights because the DAG
-has no route back to an earlier node. A~general graph with negative cycles
-needs a~different algorithm; negative-cycle detection is outside this
-library's API.
+has no route back to an earlier node. Best-first search cannot be used here:
+its default order rejects a~negative weight. For a~graph that also has
+cycles, propagate costs instead, as in
+\ref[negative-cycle]{Find least costs, or the cycle that undercuts them}.
 
 \secc Restore from the first available copy
 
@@ -2087,7 +2193,10 @@ The remaining two b~outcomes need not be examined.
 A~fold keeps the score and current window in its accumulator. Its
 \code{:descend} callback gives the next child the window updated by earlier
 siblings; \code{:step} narrows the window and stops with \code{reduced}
-when alpha reaches beta. Initialize the root with an unbounded window:
+when alpha reaches beta. Initialize the root with an unbounded window. The
+value of a~position now depends on the window it was searched with, so
+evaluate each occurrence on its own with \code{:dedupe :none} instead of
+sharing results between equal positions:
 
 \begtt \hisyntax{clojure}
 (def pruning-game
@@ -2124,7 +2233,7 @@ when alpha reaches beta. Initialize the root with an unbounded window:
 (def pruning-options
   {:extensions [ss/depth
                 {:start (fn [_] {:alpha ##-Inf :beta ##Inf})}]
-   :visit-key (juxt :state :depth :alpha :beta)
+   :dedupe :none
    :fold alpha-beta-fold})
 
 (def pruned-positions
@@ -2157,14 +2266,16 @@ the two outcomes that pruning skips never appear as edges.
 No custom traversal or extra pruning callbacks are needed to add tracing.
 Events observe the pruning; they do not control it.
 
-This tree has no shared positions, but the visit key still includes the
-window and turn depth to make the computation's identity explicit. In
-a~game DAG, a~cutoff result can be only a~bound, not an exact value.
-Reusing it by board position alone under another window can change the
-answer. A~specialized transposition table can reuse bounds more efficiently;
-the fold here instead memoizes each position with its evaluation context.
-A~recursive alpha-beta function can be shorter for small trees; the fold
-provides stack safety and shared-key memoization without a~recursive walk.
+A~cutoff result can be only a~bound, not an exact value, which is why this
+search shares nothing: reusing a~result by position alone under another
+window can change the answer. When positions repeat and their results are
+worth sharing, keep the default \code{:dedupe :search} and make the
+evaluation context part of the identity, for example with
+\code{:visit-key (juxt :state :depth :alpha :beta)}; a~result is then reused
+only for the same position, turn, and window. A~specialized transposition
+table can reuse bounds more efficiently. A~recursive alpha-beta function can
+be shorter for small trees; the fold provides stack safety without
+a~recursive walk.
 
 \secc Schedule ordered preparation steps
 
@@ -2235,7 +2346,8 @@ when the graph contains a~cycle.
 
 Finally, let information flow between states instead of computing each
 state once. First combine service capabilities, then revisit program blocks
-when a~loop brings new information.
+when a~loop brings new information, and finally bound a~propagation that
+would never settle.
 
 \secc Find capabilities required by a~service
 
@@ -2359,4 +2471,77 @@ transfer runs, not the definitions leaving it. This termination argument
 depends on the chosen values and transfer rules; arbitrary propagation
 problems need not stabilize.
 
+\secc[negative-cycle] Find least costs, or the cycle that undercuts them
+
+\noindent{\bf Problem.} A~courier is paid on some legs and pays on others,
+so the cost of a~leg can be negative. The legs and their costs are
+\code{:s -> :a} (4), \code{:s -> :b} (3), \code{:a -> :b} (-2),
+\code{:a -> :t} (5), and \code{:b -> :t} (1). Find the least total cost
+from \code{:s} to every place. Then a~leg \code{:b -> :a} costing 1 is
+added. What are the least costs now?
+
+\smallskip
+\noindent{\bf Try it.} With the added leg, what does the round trip from
+\code{:a} to \code{:b} and back cost? What does that do to the least cost
+of reaching \code{:a}?
+
+\smallskip
+\noindent{\bf Solution.} The default order of best-first search requires
+non-negative weights, and the network has cycles once the leg is added, so
+neither it nor a~post-order fold applies. Propagate costs instead: each place keeps the
+least cost that has reached it, joined with \code{min}, and sends that cost
+plus each leg's cost onward. A~place whose cost improves is processed again:
+
+\begtt \hisyntax{clojure}
+(def legs
+  {:s [[:a 4] [:b 3]]
+   :a [[:b -2] [:t 5]]
+   :b [[:t 1]]
+   :t []})
+
+(defn cost-progress [legs]
+  (ss/propagate (fn [{:keys [state value]}]
+                  (for [[to cost] (legs state)]
+                    {:state to :value (+ value cost)}))
+                {:s 0}
+                {:project identity
+                 :decode-edge identity
+                 :join min}))
+
+(:values (last (cost-progress legs)))
+;; => {:s 0 :a 4 :b 2 :t 3}
+\endtt
+
+With the added leg, going from \code{:a} to \code{:b} and back costs
+$-2 + 1 = -1$: every lap makes \code{:a} cheaper, the costs never settle,
+and \code{last} would never return. Because the progress records are
+a~lazy sequence, the question can be bounded instead. Among $n$ places
+without such a~cycle, a~least-cost route has at most $n - 1$ legs, and the
+worklist then processes each place at most $n$ times. A~propagation that
+runs longer can only be circling a~cycle of negative cost:
+
+\begtt \hisyntax{clojure}
+(defn least-costs [legs]
+  (let [limit (inc (* (count legs) (count legs)))
+        progress (take (inc limit) (cost-progress legs))]
+    (if (> (count progress) limit)
+      :negative-cycle
+      (:values (last progress)))))
+
+(least-costs legs)
+;; => {:s 0 :a 4 :b 2 :t 3}
+
+(least-costs (update legs :b conj [:a 1]))
+;; => :negative-cycle
+\endtt
+
+The limit allows the initial record and $n^2$ processing records. The
+count is only right because \code{legs} lists every place as a~key, so that
+its size is $n$; a~place that appeared only as a~destination would have to
+be counted too. This is
+the queue-based form of the
+\ulink[https://en.wikipedia.org/wiki/Bellman-Ford_algorithm]
+{Bellman--Ford algorithm}. Propagation itself promises nothing about
+termination; returning its progress lazily is what lets the caller decide
+how long is too long.
 \bye

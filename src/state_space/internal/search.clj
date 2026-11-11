@@ -33,14 +33,43 @@
               caller (configure caller options/postorder-keys starts options))]
     (depth-first/complete space starts opts (:fold opts) trace?)))
 
+(defn- checked-distance
+  "The distance extension for the default order of best-first. That order
+  returns least-cost routes only when no transition has a negative weight, so
+  a weight that is negative, or not a number, is rejected when it is met."
+  [caller]
+  (extensions/accumulate
+   :distance
+   (constantly 0)
+   (fn [distance transition]
+     (let [weight (get transition :weight 1)]
+       (if (and (number? weight) (>= weight 0))
+         (+ distance weight)
+         (options/fail caller
+                       (str "the :weight of a transition must be a non-negative "
+                            "number for the default order. Use a postorder fold "
+                            "or propagate for negative weights, or a custom "
+                            ":priority.")
+                       {:option :decode-edge :transition transition}))))))
+
 (defn- with-distance
   "Puts the distance extension first, so later extensions can read :distance."
-  [options]
+  [caller options]
   (update options :extensions
           (fn [extensions]
-            (into [extensions/distance]
+            (into [(checked-distance caller)]
                   (remove #{extensions/distance})
                   extensions))))
+
+(defn- estimated-cost
+  "The A* priority: the distance travelled plus the estimate of what remains."
+  [caller heuristic]
+  (fn [visit]
+    (let [estimate (heuristic visit)]
+      (if (and (number? estimate) (== estimate estimate))
+        (+ (:distance visit) estimate)
+        (options/fail caller ":heuristic must return a number."
+                      {:option :heuristic :visit visit :value estimate})))))
 
 (defn best-first [caller space starts options trace?]
   (let [{:keys [priority heuristic] :as options}
@@ -52,13 +81,12 @@
                     {:option :heuristic}))
     (let [opts (options/prepare caller (if priority
                                          options
-                                         (with-distance options)))]
+                                         (with-distance caller options)))]
       (best-first/search
        space starts
        (assoc opts :priority
               (cond priority priority
-                    heuristic (fn [visit]
-                                (+ (:distance visit) (heuristic visit)))
+                    heuristic (estimated-cost caller heuristic)
                     :else :distance))
        trace?))))
 

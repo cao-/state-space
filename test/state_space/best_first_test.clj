@@ -309,3 +309,60 @@
     (testing "each better arrival displaces exactly the previous one"
       (is (= (map :visit (butlast edges))
              (map :replaced (rest edges)))))))
+
+(deftest default-order-rejects-weights-it-cannot-order-by
+  (doseq [weight [-1 -0.5 nil "3" ##NaN]
+          search [ss/best-first trace/best-first]
+          options [{} {:heuristic (constantly 0)} {:dedupe :path}]]
+    (let [results (search {:a [{:state :b :weight weight}]} [:a]
+                          (assoc options :decode-edge identity))
+          error (try (dorun results)
+                     (catch clojure.lang.ExceptionInfo error error))]
+      (is (re-find #"non-negative number" (str (ex-message error)))
+          (str "accepted weight " (pr-str weight)))
+      (is (= {:option :decode-edge :transition {:state :b :weight weight}}
+             (select-keys (ex-data error) [:option :transition])))))
+  (testing "the weight is checked when the search reaches it"
+    (is (= {:state :a :distance 0}
+           (first (ss/best-first {:a [[:b -1]]} [:a]
+                                 {:decode-edge [:state :weight]})))))
+  (testing "zero and fractional weights are fine"
+    (is (= [[:a 0] [:b 0] [:c 0.5]]
+           (map (juxt :state :distance)
+                (ss/best-first {:a [[:b 0]] :b [[:c 0.5]]} [:a]
+                               {:decode-edge [:state :weight]})))))
+  (testing "a custom priority may add up whatever it likes"
+    (is (= [[:a 0] [:b -1]]
+           (map (juxt :state :distance)
+                (ss/best-first {:a [[:b -1]]} [:a]
+                               {:decode-edge [:state :weight]
+                                :extensions [ss/distance]
+                                :priority :distance}))))))
+
+(deftest a-heuristic-must-return-a-number
+  (doseq [estimate [nil :far "3" ##NaN]]
+    (let [error (try (dorun (ss/best-first {:a [:b]} [:a]
+                                           {:heuristic (constantly estimate)}))
+                     (catch clojure.lang.ExceptionInfo error error))]
+      (is (re-find #":heuristic must return a number" (str (ex-message error))))
+      (is (= {:option :heuristic :visit {:state :a :distance 0}}
+             (select-keys (ex-data error) [:option :visit])))
+      (is (contains? (ex-data error) :value))))
+  (is (= [:a :b]
+         (map :state (ss/best-first {:a [:b]} [:a]
+                                    {:heuristic (constantly -1/2)})))))
+
+(deftest unit-weights-give-breadth-first-order-on-every-three-state-graph
+  (doseq [mask (range 512)
+          policy [:search :path]]
+    (let [graph (into {} (for [from (range 3)]
+                           [from (vec (for [to (range 3)
+                                            :when (bit-test mask (+ (* 3 from) to))]
+                                        to))]))
+          breadth-first (ss/bfs graph [0 1 2 0] {:dedupe policy
+                                                 :extensions [ss/depth ss/path]})
+          best-first (ss/best-first graph [0 1 2 0] {:dedupe policy
+                                                     :extensions [ss/path]})]
+      (is (= (map (juxt :path :depth) breadth-first)
+             (map (juxt :path :distance) best-first))
+          (str "Graph " graph " with " policy)))))
