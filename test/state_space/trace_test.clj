@@ -41,7 +41,7 @@
 (deftest events-have-the-documented-shapes
   (doseq [[_ traced] searches
           policy [:search :path]
-          event (traced {:root [:leaf :leaf :root] :leaf []} [:root :root]
+          event (traced {:root [:leaf :leaf :root]} [:root :root]
                         {:dedupe policy})]
     (case (:event event)
       :start

@@ -64,8 +64,7 @@ a~successor. First inspect the visits returned by DFS:
   {:lobby [:stairs :gallery]
    :stairs [:landing]
    :landing [:exit]
-   :gallery [:exit]
-   :exit []})
+   :gallery [:exit]})
 
 (ss/dfs building [:lobby])
 ;; => ({:state :lobby} {:state :stairs} {:state :landing}
@@ -234,8 +233,7 @@ links from visits at depth two, without excluding those pages from the result:
    :about [:team :shop]
    :shop [:about :team :item]
    :team [:home :reviews]
-   :item [:reviews]
-   :reviews []})
+   :item [:reviews]})
 
 (ss/bfs website [:home]
         {:extensions [ss/depth]
@@ -292,8 +290,7 @@ each route prefix:
 (def city-map
   {:home [:park :market]
    :park [:market :museum]
-   :market [:park :museum]
-   :museum []})
+   :market [:park :museum]})
 
 (->> (ss/dfs city-map [:home]
              {:dedupe :path
@@ -967,8 +964,7 @@ uses the accumulated distance to return the least-cost route:
   {:home [[:museum 11] [:village 4] [:park 1]]
    :village [[:museum 7] [:hill 2]]
    :park [[:museum 8] [:village 1]]
-   :hill [[:museum 2]]
-   :museum []})
+   :hill [[:museum 2]]})
 
 (->> (ss/best-first travel-times [:home]
                     {:decode-edge [:state :weight]
@@ -1041,8 +1037,7 @@ Name the three fields to decode edges into transition maps, and use
              [:hill 2 :coach]]
    :park [[:museum 8 :taxi]
           [:village 1 :foot]]
-   :hill [[:museum 2 :rail]]
-   :museum []})
+   :hill [[:museum 2 :rail]]})
 
 (->> (ss/best-first labelled-travel [:home]
                     {:decode-edge [:state :weight :mode]
@@ -1359,8 +1354,7 @@ time:
   {:home [[:hill 1] [:river 2] [:market 4]]
    :hill [[:goal 5]]
    :river [[:goal 2]]
-   :market [[:goal 2]]
-   :goal []})
+   :market [[:goal 2]]})
 (def remaining-time
   {:home 3 :hill 4 :river 2 :market 2 :goal 0})
 
@@ -1407,8 +1401,7 @@ accumulated Dijkstra distance is the arrival time:
 (def timetable
   {:home [{:to :junction :departs 0 :arrives 10}
           {:to :museum :departs 0 :arrives 25}]
-   :junction [{:to :museum :departs 15 :arrives 20}]
-   :museum []})
+   :junction [{:to :museum :departs 15 :arrives 20}]})
 
 (defn catchable-trips [{:keys [state distance]}]
   (for [{:keys [to departs arrives]} (timetable state)
@@ -1452,8 +1445,7 @@ search position, since it changes which onward routes are possible.
 (def fuel-routes
   {:home [[:junction 4] [:detour 1]]
    :detour [[:junction 1]]
-   :junction [[:goal 3]]
-   :goal []})
+   :junction [[:goal 3]]})
 
 (defn affordable-routes [[location fuel]]
   (for [[destination used] (fuel-routes location)
@@ -1728,10 +1720,7 @@ finish. Even a~folder with no subfolders has both events:
 \begtt \hisyntax{clojure}
 (def project-folders
   {:project [:src :tests]
-   :src [:parser :lexer]
-   :parser []
-   :lexer []
-   :tests []})
+   :src [:parser :lexer]})
 
 (def scan-events
   (trace/dfs project-folders [:project]))
@@ -1847,8 +1836,7 @@ next to the edges a~search rejects:
 \begtt \hisyntax{clojure}
 (def progress-roads
   {:start [[:goal 10] [:via 1]]
-   :via [[:goal 2]]
-   :goal []})
+   :via [[:goal 2]]})
 
 (def progress-options
   {:extensions [ss/path]
@@ -1978,8 +1966,7 @@ Post-order traversal returns each task after its prerequisites. The shared
 (def task-prerequisites
   {:app [:lib :config]
    :lib [:base]
-   :config [:base]
-   :base []})
+   :config [:base]})
 
 (mapv :state
       (ss/postorder task-prerequisites [:app]))
@@ -2011,8 +1998,7 @@ visit's \code{:value}; count it when displaying the answer:
 (mapv (juxt :state (comp count :value))
       (ss/postorder {:app [:compile :docs]
                      :compile [:parse]
-                     :docs [:parse]
-                     :parse []}
+                     :docs [:parse]}
                     [:app]
                     {:fold task-count}))
 ;; => [[:parse 1] [:compile 2] [:docs 2] [:app 4]]
@@ -2110,8 +2096,7 @@ fold counts the routes from each state to the goal:
    :d [:e]
    :f [:g]
    :g [:h]
-   :h [:e]
-   :e []})
+   :h [:e]})
 
 (def depth
   (into {} (map (juxt :state :depth))
@@ -2154,8 +2139,7 @@ decoded incoming edge supplies its weight:
 (def dag
   {:s [{:state :a :weight 4} {:state :b :weight 2}]
    :a [{:state :t :weight -3}]
-   :b [{:state :a :weight -1} {:state :t :weight 5}]
-   :t []})
+   :b [{:state :a :weight -1} {:state :t :weight 5}]})
 
 (def route-cost
   {:init (fn [{:keys [state]}] (if (= state :t) 0 ##Inf))
@@ -2201,9 +2185,7 @@ the result. This is a~local early stop, not a~command to end the whole search.
              (reduced available)
              source))})
 
-(ss/postorder {:restore [:local-copy :network-copy]
-               :local-copy []
-               :network-copy []}
+(ss/postorder {:restore [:local-copy :network-copy]}
               [:restore]
               {:fold restore-fold})
 ;; => ({:state :local-copy, :value :local-copy}
@@ -2501,8 +2483,7 @@ final result:
   {:catalog-db       [:catalog-api]
    :identity-provider [:account-api]
    :catalog-api      [:storefront]
-   :account-api      [:storefront]
-   :storefront       []})
+   :account-api      [:storefront]})
 
 (def values
   (:values
@@ -2561,7 +2542,7 @@ keeps each destination and its contributed value:
    :body   {:successors [:header]
             :gen #{[:x :loop]}
             :kill #{[:x :initial] [:x :loop]}}
-   :exit   {:successors [] :gen #{} :kill #{}}})
+   :exit   {:gen #{} :kill #{}}})
 
 (defn transfer [{:keys [state value]}]
   (let [{:keys [successors gen kill]} (blocks state)
@@ -2617,8 +2598,7 @@ plus each leg's cost onward. A~place whose cost improves is processed again:
 (def legs
   {:s [[:a 4] [:b 3]]
    :a [[:b -2] [:t 5]]
-   :b [[:t 1]]
-   :t []})
+   :b [[:t 1]]})
 
 (defn cost-progress [legs]
   (ss/propagate (fn [{:keys [state value]}]

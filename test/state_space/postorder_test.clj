@@ -157,8 +157,7 @@
   (is (= [:parse :compile :package]
          (mapv :state
                (ss/postorder {:package [:compile]
-                              :compile [:parse]
-                              :parse []}
+                              :compile [:parse]}
                              [:package])))))
 
 (deftest postorder-is-lazy-between-completed-visits
@@ -179,9 +178,7 @@
     (is (= [[:base 1] [:lib 2] [:config 1] [:app 4]]
            (mapv (juxt :state :value)
                  (ss/postorder {:app [:lib :config]
-                                :lib [:base]
-                                :base []
-                                :config []}
+                                :lib [:base]}
                                [:app]
                                {:fold subtree-size}))))))
 
@@ -200,9 +197,7 @@
   (let [decoded (atom [])
         fold {:init (fn [{:keys [state]}] (= state :cached))
               :step (fn [_ child] (if (:value child) (reduced true) false))}
-        visits (ss/postorder {:root [:cached :fallback]
-                              :cached []
-                              :fallback []}
+        visits (ss/postorder {:root [:cached :fallback]}
                              [:root]
                              {:fold fold
                               :decode-edge (fn [state]
@@ -283,9 +278,9 @@
     (doseq [mask (range 512)]
       (let [graph (reduce (fn [graph [i [from to]]]
                             (if (bit-test mask i)
-                              (update graph from conj to)
+                              (update graph from (fnil conj []) to)
                               graph))
-                          (zipmap (range 3) (repeat []))
+                          {}
                           (map-indexed vector edges))
             entered (atom #{})
             finished (atom {})
@@ -426,9 +421,9 @@
     (doseq [mask (range 64)]
       (let [graph (reduce (fn [graph [i [from to]]]
                             (if (bit-test mask i)
-                              (update graph from conj to)
+                              (update graph from (fnil conj []) to)
                               graph))
-                          (zipmap (range 4) (repeat []))
+                          {}
                           (map-indexed vector edges))
             init (fn [state] (if (empty? (graph state)) 1N 0N))
             expected (reduce (fn [values state]

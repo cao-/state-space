@@ -98,8 +98,7 @@
              :body {:successors [:header]
                     :gen #{[:x :loop]}
                     :kill #{[:x :initial] [:x :loop]}}
-             :exit {:successors []
-                    :gen #{}
+             :exit {:gen #{}
                     :kill #{}}}
         transfer (fn [{:keys [state value]}]
                    (let [{:keys [successors gen kill]} (cfg state)
@@ -180,8 +179,7 @@
 
 (deftest propagation-schedules-a-new-state-even-with-an-empty-value
   (let [progress (ss/propagate {:start [:empty]
-                                :empty [:done]
-                                :done []}
+                                :empty [:done]}
                                {:start #{}}
                                set/union)]
     (is (= #{:start :empty :done}

@@ -86,7 +86,7 @@
 
 (deftest searches-accept-nil-options-and-nil-extensions
   (doseq [algorithm searches]
-    (let [graph {:a [:b] :b []}
+    (let [graph {:a [:b]}
           expected (vec (algorithm graph [:a]))]
       (is (= expected (vec (algorithm graph [:a] nil))))
       (is (= expected (vec (algorithm graph [:a] {:extensions nil})))))))
@@ -171,8 +171,7 @@
          (mapv :state
                (ss/dfs {:a [:b :c]
                         :b [:d]
-                        :c [:d]
-                        :d []}
+                        :c [:d]}
                        [:a])))))
 
 (deftest bfs-walks-in-level-order
@@ -180,26 +179,21 @@
          (mapv :state
                (ss/bfs {:a [:b :c]
                         :b [:d]
-                        :c [:e]
-                        :d []
-                        :e []}
+                        :c [:e]}
                        [:a])))))
 
 (deftest bfs-visits-all-starts-before-their-successors
   (is (= [:a :b :a-child :b-child]
          (mapv :state
                (ss/bfs {:a [:a-child]
-                        :a-child []
-                        :b [:b-child]
-                        :b-child []}
+                        :b [:b-child]}
                        [:a :b])))))
 
 (deftest bfs-first-arrival-has-minimum-edge-count
   (let [graph {:start [:detour :near]
                :detour [:middle]
                :middle [:goal]
-               :near [:goal]
-               :goal []}
+               :near [:goal]}
         visits (ss/bfs graph [:start]
                        {:extensions [ss/path
                                      ss/depth]})
@@ -213,7 +207,7 @@
   (is (= [{:state :a :depth 0 :path [:a]}
           {:state :b :depth 1 :path [:a :b]}
           {:state :c :depth 1 :path [:a :c]}]
-         (vec (ss/bfs {:a [:b :c] :b [] :c []}
+         (vec (ss/bfs {:a [:b :c]}
                       [:a]
                       {:extensions [ss/depth
                                     ss/path]})))))
@@ -266,8 +260,7 @@
                          (- fuel (:fuel-used transition))))]
     (is (= [[:trailhead 10] [:ridge 7]]
            (mapv (juxt :state :fuel-left)
-                 (ss/dfs {:trailhead [[:ridge 3]]
-                          :ridge []}
+                 (ss/dfs {:trailhead [[:ridge 3]]}
                          [:trailhead]
                          {:decode-edge (fn [[state fuel-used]]
                                          {:state state
@@ -292,15 +285,13 @@
   (let [start {:board :start}
         goal {:board :goal}]
     (is (= [start goal]
-           (mapv :state (ss/dfs {start [goal] goal []} [start]))))))
+           (mapv :state (ss/dfs {start [goal]} [start]))))))
 
 (deftest starts-are-explored-in-order
   (is (= [:a :a-child :b :b-child]
          (mapv :state
                (ss/dfs {:a [:a-child]
-                        :a-child []
-                        :b [:b-child]
-                        :b-child []}
+                        :b [:b-child]}
                        [:a :b])))))
 
 (deftest starting-visit-extensions-are-realized-on-demand
@@ -319,8 +310,7 @@
 (deftest visit-key-controls-which-visits-are-distinct
   (let [graph {:start [:left :right]
                :left [:goal]
-               :right [:goal]
-               :goal []}]
+               :right [:goal]}]
     (testing "the default state key keeps the first arrival"
       (is (= [:start :left :goal :right]
              (mapv :state (ss/dfs graph [:start])))))
@@ -333,7 +323,6 @@
   (is (= [[:start 0] [:goal 1] [:middle 1] [:goal 2]]
          (mapv (juxt :state :depth)
                (ss/dfs {:start [:goal :middle]
-                        :goal []
                         :middle [:goal]}
                        [:start]
                        {:extensions [ss/depth]
@@ -343,7 +332,7 @@
   (is (= [{:state :a :depth 0 :path [:a]}
           {:state :b :depth 1 :path [:a :b]}
           {:state :c :depth 2 :path [:a :b :c]}]
-         (vec (ss/dfs {:a [:b] :b [:c] :c []}
+         (vec (ss/dfs {:a [:b] :b [:c]}
                       [:a]
                       {:extensions [ss/depth
                                     ss/path]})))))
@@ -355,7 +344,7 @@
                  {:steps (inc (:steps parent))})}]
     (is (= [{:state :a :steps 0}
             {:state :b :steps 1}]
-           (vec (ss/dfs {:a [:b] :b []}
+           (vec (ss/dfs {:a [:b]}
                         [:a]
                         {:extensions [steps-extension]}))))))
 
@@ -366,12 +355,12 @@
                        {:depth (+ 10 (:depth parent))}))]
     (is (= [{:state :a :depth 0}
             {:state :b :depth 10}]
-           (vec (ss/dfs {:a [:b] :b []}
+           (vec (ss/dfs {:a [:b]}
                         [:a]
                         {:extensions [depth-extension]})))))
   (is (= [{:state :a :depth 0}
           {:state :b :depth 1}]
-         (vec (ss/dfs {:a [:b] :b []}
+         (vec (ss/dfs {:a [:b]}
                       [:a]
                       {:decode-edge (fn [state] {:state state})
                        :extensions [ss/depth]})))))
@@ -435,15 +424,13 @@
           {:state 2 :depth 2}]
          (vec (ss/dfs {0 [1]
                        1 [2]
-                       2 [3]
-                       3 []}
+                       2 [3]}
                       [0]
                       {:extensions [ss/depth]
                        :expand? #(< (:depth %) 2)})))))
 
 (deftest decoder-and-trail-preserve-edge-data
-  (let [graph {:start [[:next 7]]
-               :next []}]
+  (let [graph {:start [[:next 7]]}]
     (is (= [{:state :start
              :trail [{:state :start}]}
             {:state :next
@@ -537,7 +524,7 @@
       (is (= (map count breadth-first) (sort (map count breadth-first)))))))
 
 (deftest tuple-successors-decode-by-field-name
-  (let [graph {:home [[:park 3 :walk]] :park []}]
+  (let [graph {:home [[:park 3 :walk]]}]
     (is (= [{:state :home :trail [{:state :home}]}
             {:state :park
              :trail [{:state :home} {:state :park :minutes 3 :mode :walk}]}]

@@ -16,8 +16,7 @@ a prefix, or collecting results is ordinary sequence code:
 (def graph
   {:start [:left :right]
    :left  [:goal]
-   :right [:goal]
-   :goal  []})
+   :right [:goal]})
 
 (first (filter #(= :goal (:state %))
                (ss/bfs graph [:start] {:extensions [ss/path]})))
@@ -201,7 +200,7 @@ the state. Here a state may be visited once at each depth:
 
 ```clojure
 (map (juxt :state :depth)
-     (ss/dfs {:a [:b :c] :b [:c] :c []} [:a]
+     (ss/dfs {:a [:b :c] :b [:c]} [:a]
              {:extensions [ss/depth]
               :visit-key (juxt :state :depth)}))
 ;; => ([:a 0] [:b 1] [:c 2] [:c 1])

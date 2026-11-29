@@ -110,8 +110,7 @@ An adjacency map can be passed directly as the space:
 (def graph
   {:start [:left :right]
    :left  [:goal]
-   :right [:goal]
-   :goal  []})
+   :right [:goal]})
 
 (ss/dfs graph [:start])
 ;; => ({:state :start} {:state :left}
@@ -237,8 +236,7 @@ first in this graph, while BFS finds the nearer route:
 (def routes {:start [:detour :near]
              :detour [:middle]
              :middle [:goal]
-             :near [:goal]
-             :goal []})
+             :near [:goal]})
 
 (ss/bfs routes [:start])
 ;; => ({:state :start} {:state :detour} {:state :near}
@@ -300,8 +298,7 @@ a~valid build order:
 
 \begtt \hisyntax{clojure}
 (ss/postorder {:package [:compile]
-               :compile [:parse]
-               :parse []}
+               :compile [:parse]}
               [:package])
 ;; => ({:state :parse} {:state :compile} {:state :package})
 \endtt
@@ -355,8 +352,7 @@ when weights are finite and non-negative:
 \begtt \hisyntax{clojure}
 (def routes {:home [:slow :quick]
              :slow [:goal]
-             :quick [:goal]
-             :goal []})
+             :quick [:goal]})
 
 (ss/best-first routes [:home])
 ;; => ({:state :home :distance 0} {:state :slow :distance 1}
@@ -373,8 +369,7 @@ is enough:
 (def weighted-routes
   {:home [[:slow 5] [:quick 1]]
    :quick [[:goal 2]]
-   :slow [[:goal 1]]
-   :goal []})
+   :slow [[:goal 1]]})
 
 (ss/best-first weighted-routes [:home]
                {:decode-edge [:state :weight]})
@@ -397,8 +392,7 @@ lower-bound estimate to the goal:
 \begtt \hisyntax{clojure}
 (def roads {:home [[:hill 1] [:river 2]]
             :hill [[:goal 5]]
-            :river [[:goal 2]]
-            :goal []})
+            :river [[:goal 2]]})
 (def estimate {:home 3 :hill 4 :river 2 :goal 0})
 
 (->> (ss/best-first roads [:home]
@@ -614,8 +608,7 @@ context:
 (def context-routes {:start [:near :detour]
                      :near [:goal]
                      :detour [:middle]
-                     :middle [:goal]
-                     :goal []})
+                     :middle [:goal]})
 
 (ss/dfs context-routes [:start]
         {:extensions [ss/depth]
@@ -638,8 +631,7 @@ by it is still returned:
   {:start [:junction :detour]
    :detour [:junction]
    :junction [:goal]
-   :goal [:finish]
-   :finish []})
+   :goal [:finish]})
 
 (ss/bfs depth-limited-routes [:start]
         {:expand? #(< (:depth %) 2)
@@ -677,8 +669,7 @@ or weights:
 
 \begtt \hisyntax{clojure}
 (def weighted-graph
-  {:start [[:next 7]]
-   :next []})
+  {:start [[:next 7]]})
 
 (ss/dfs weighted-graph [:start]
         {:decode-edge [:state :weight]
@@ -718,7 +709,7 @@ started, its label, and the child's state and depth:
                          :to (:state visit)
                          :depth (:depth visit)})})})
 
-(ss/dfs {:home [[:park :walk]] :park []} [:home]
+(ss/dfs {:home [[:park :walk]]} [:home]
         {:decode-edge [:state :label]
          :extensions [ss/depth legs]})
 ;; => ({:state :home :depth 0 :legs [{:to :home :depth 0}]}
@@ -749,8 +740,7 @@ transition. For example, track remaining fuel along a~route:
                  (fn [fuel transition]
                    (- fuel (:fuel-used transition)))))
 
-(ss/dfs {:trailhead [[:ridge 3]]
-         :ridge []}
+(ss/dfs {:trailhead [[:ridge 3]]}
         [:trailhead]
         {:decode-edge [:state :fuel-used]
          :extensions [fuel-left]})
@@ -777,7 +767,7 @@ result. It receives the full visit; when it returns false, the space is not
 called for that visit and no successors are generated:
 
 \begtt \hisyntax{clojure}
-(ss/dfs {0 [1] 1 [2] 2 [3] 3 []}
+(ss/dfs {0 [1] 1 [2] 2 [3]}
         [0]
         {:extensions [ss/depth]
          :expand? #(< (:depth %) 2)})
@@ -805,9 +795,7 @@ subtree:
    :step (fn [size child] (+ size (:value child)))})
 
 (ss/postorder {:app [:lib :config]
-               :lib [:base]
-               :base []
-               :config []}
+               :lib [:base]}
               [:app]
               {:fold subtree-size})
 ;; => ({:state :base :value 1} {:state :lib :value 2}
@@ -844,9 +832,7 @@ exploring the fallback build:
              (reduced source)
              selected))})
 
-(ss/postorder {:root [:cached :build]
-               :cached []
-               :build []}
+(ss/postorder {:root [:cached :build]}
               [:root]
               {:fold cache-or-build})
 ;; => ({:state :cached, :value :cached}
@@ -980,8 +966,7 @@ contribution it receives. For sets of known facts, the join is set union:
 \begtt \hisyntax{clojure}
 (require '[clojure.set :as set])
 
-(def tiny-space {:start [:next]
-                 :next []})
+(def tiny-space {:start [:next]})
 
 (:values (last (ss/propagate tiny-space
                              {:start #{:ready}}

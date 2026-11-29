@@ -71,15 +71,13 @@
 (deftest best-first-orders-visits-by-cumulative-distance
   (let [routes {:home [[:slow 5] [:quick 1]]
                 :quick [[:goal 2]]
-                :slow [[:goal 1]]
-                :goal []}
+                :slow [[:goal 1]]}
         decode [:state :weight]]
     (is (= [[:home 0] [:slow 1] [:quick 1] [:goal 2]]
            (mapv (juxt :state :distance)
                  (ss/best-first {:home [:slow :quick]
                                  :slow [:goal]
-                                 :quick [:goal]
-                                 :goal []}
+                                 :quick [:goal]}
                                 [:home]))))
     (is (= [[:home 0] [:quick 1] [:goal 3] [:slow 5]]
            (mapv (juxt :state :distance)
@@ -87,18 +85,18 @@
                                 {:decode-edge decode}))))
     (is (= [0 1 3]
            (mapv :state
-                 (ss/best-first {0 [3 1] 1 [] 3 []}
+                 (ss/best-first {0 [3 1]}
                                 [0]
                                 {:priority :state}))))
     (is (= [:z :a :b]
            (mapv :state
-                 (ss/best-first {:z [:b :a] :a [] :b []}
+                 (ss/best-first {:z [:b :a]}
                                 [:z]
                                 {:priority :state}))))
     (let [without-distance
-          (first (ss/best-first {0 []} [0] {:priority :state}))
+          (first (ss/best-first {} [0] {:priority :state}))
           with-distance
-          (first (ss/best-first {0 []} [0]
+          (first (ss/best-first {} [0]
                                 {:priority :state
                                  :extensions
                                  [ss/distance]}))]
@@ -176,8 +174,7 @@
 (deftest best-first-can-use-a-consistent-heuristic
   (let [roads {:home [[:hill 1] [:river 2]]
                :hill [[:goal 5]]
-               :river [[:goal 2]]
-               :goal []}
+               :river [[:goal 2]]}
         estimate {:home 3 :hill 4 :river 2 :goal 0}
         route (first
                (filter #(= :goal (:state %))
@@ -194,8 +191,7 @@
 (deftest best-first-can-revisit-a-state-with-a-distinct-distance-key
   (let [routes {:start [[:a 3] [:b 1]]
                 :a [[:goal 1]]
-                :b [[:a 1]]
-                :goal []}
+                :b [[:a 1]]}
         options {:decode-edge [:state :weight]
                  :heuristic (comp {:start 0 :a 0 :b 2 :goal 0} :state)}
         goal (fn [options]

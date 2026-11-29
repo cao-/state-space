@@ -73,8 +73,7 @@
 (deftest edge-budget-is-independent-of-space-projection
   (let [graph {:start [[:junction 10] [:detour 1]]
                :detour [[:junction 1] [:start 0]]
-               :junction [[:goal 1]]
-               :goal []}
+               :junction [[:goal 1]]}
         search (fn [budget]
                  (ss/best-first
                   (fn [{:keys [state depth]}]
@@ -473,12 +472,12 @@
 
 (deftest bounded-propagation-detects-negative-cycles
   (is (= {:s 0 :a 4 :b 2 :t 3}
-         (least-costs {:s [[:a 4] [:b 3]] :a [[:b -2] [:t 5]] :b [[:t 1]] :t []} :s)))
+         (least-costs {:s [[:a 4] [:b 3]] :a [[:b -2] [:t 5]] :b [[:t 1]]} :s)))
   (is (= :negative-cycle
          (least-costs {:s [[:a 1]] :a [[:b -2]] :b [[:a 1]]} :s)))
   (testing "a negative cycle that the source cannot reach does not matter"
     (is (= {:s 0 :a 1}
-           (least-costs {:s [[:a 1]] :a [] :x [[:y -2]] :y [[:x 1]]} :s))))
+           (least-costs {:s [[:a 1]] :x [[:y -2]] :y [[:x 1]]} :s))))
   (let [random (java.util.Random. 520)
         outcomes (atom {})]
     (dotimes [_ 300]
